@@ -1569,7 +1569,9 @@ OUTLOOK_HELPERS = (
     "find_mail", "get_mail", "open_item", "current_mail", "summary",
     "new_mail", "reply", "forward", "add_attachment", "folder",
     "calendar", "new_appointment", "resolve", "find_contact",
-    "new_contact", "outlook_status", "readback")
+    "new_contact", "outlook_status", "readback",
+    "free_busy", "find_meeting_times", "find_rooms", "working_hours",
+    "has_teams")
 
 
 def __getattr__(name):

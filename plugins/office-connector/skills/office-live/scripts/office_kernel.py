@@ -182,7 +182,8 @@ def office_exec(code: str) -> str:
     Preloaded: attach, status, open_doc/new_doc/save_as/close_doc,
     replace_all, probe, explore, and for Outlook find_mail, get_mail,
     current_mail, new_mail, reply, forward, calendar, new_appointment,
-    resolve, find_contact. Full COM object model otherwise — write COM calls
+    resolve, find_contact, and for organising meetings find_meeting_times,
+    free_busy, find_rooms, working_hours. Full COM object model otherwise — write COM calls
     directly.
     Edits appear in the user's open window immediately. ALWAYS verify a write
     by reading the affected region back in a follow-up call.
