@@ -26,8 +26,10 @@ Only classic Outlook (OUTLOOK.EXE) has a COM interface. The new Outlook
 Measured on a Windows machine with a Central European locale, because the obvious filter syntax
 is wrong here:
 
-* Jet date filters (`[ReceivedTime] >= 'YYYY-MM-DD HH:MM'`) match local time
-  exactly — 124 of 124 in a seven-day test.
+* Jet date filters (`[ReceivedTime] >= '...'`) match local time exactly —
+  124 of 124 in a seven-day test — but the date is read in the user's
+  short-date order: on a dd/MM/yyyy machine '2026-12-01' meant 12 January.
+  _jet_date writes it in that order.
 * DASL date filters read the string as UTC and missed one message at the
   boundary; with a trailing `Z` they silently matched 11 913 of 11 965.
 * So dates go through Jet, text through DASL (`LIKE`), chained: a Restrict on
@@ -269,11 +271,47 @@ def _iso(value):
         return str(value) if value is not None else None
 
 
+def _strftime_pattern(windows_pattern):
+    """A Windows short-date pattern ("dd/MM/yyyy", "yyyy. MM. dd.") as a
+    strftime one."""
+    text = windows_pattern.replace("'", "").replace("%", "%%")
+
+    def token(m):
+        t = m.group()
+        if t[0] == "y":
+            return "%y" if len(t) == 2 else "%Y"
+        return "%m" if t[0] == "M" else "%d"
+    return re.sub(r"y+|M+|d+", token, text)
+
+
+_SHORT_DATE = []
+
+
+def _short_date():
+    """strftime pattern of the user's Windows short date, read once."""
+    if not _SHORT_DATE:
+        pattern = "%Y-%m-%d"
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(80)
+            if ctypes.windll.kernel32.GetLocaleInfoEx(None, 0x1F, buf, 80):  # LOCALE_SSHORTDATE
+                pattern = _strftime_pattern(buf.value)
+        except Exception:
+            pass
+        _SHORT_DATE.append(pattern)
+    return _SHORT_DATE[0]
+
+
 def _jet_date(value):
-    """Jet filter literal. Verified to match local time on this locale."""
+    """Jet filter literal, in the user's own short-date order.
+
+    Outlook reads the literal through the Windows locale: on a dd/MM/yyyy
+    machine '2026-12-01' was taken as 12 January, so every window ending on
+    a day up to the 12th came back empty (measured: a one-day calendar()
+    found 0 of 4 meetings; '01/12/2026' found all 4)."""
     if isinstance(value, str):
         value = _dt.datetime.fromisoformat(value)
-    return value.strftime("%Y-%m-%d %H:%M")
+    return value.strftime(_short_date() + " %H:%M")
 
 
 def _dasl_quote(text):
@@ -362,7 +400,16 @@ def readback(item, chars=300):
     if cls == CLASS_APPOINTMENT:
         out.update(start=_iso(raw.Start), end=_iso(raw.End),
                    location=raw.Location,
-                   meeting=raw.MeetingStatus == 1)
+                   meeting=raw.MeetingStatus == 1,
+                   teams=has_teams(raw))
+        try:
+            stored = bool(raw.EntryID)          # empty until sent or saved
+        except Exception:
+            stored = False
+        if not stored:
+            out["status"] = ("NOT sent: open in Outlook for the user to review; "
+                             "the user presses Send" if out["meeting"] else
+                             "NOT saved: open in Outlook; the user presses Save")
     else:
         out["attachments"] = [a.FileName for a in raw.Attachments]
         try:
@@ -608,10 +655,22 @@ def calendar(start=None, end=None, days=7, limit=50):
 
 
 def new_appointment(subject, start, end=None, minutes=60, location=None,
-                    body=None, html=None, attendees=None, reminder_minutes=15,
-                    display=True):
+                    body=None, html=None, attendees=None, optional=None,
+                    room=None, teams=False, reminder_minutes=15, display=True):
     """Compose an appointment — or, with attendees, a meeting request — and
-    open it for the user. They press Send (meeting) or Save (appointment)."""
+    open it for the user. They press Send (meeting) or Save (appointment).
+
+    attendees / optional   names or addresses (required / optional)
+    room      a meeting room: its name, address or a find_rooms() row. It is
+              invited as a resource, so Exchange books it when the user sends,
+              and Outlook shows it as the location.
+    html      a formatted description (links, lists, bold) — rebuilt in the
+              item's editor; body= is plain text
+    teams     True adds a Teams meeting through the Teams add-in's own button,
+              unless Outlook already added one (some set-ups add Teams to
+              every meeting with attendees). The readback's `teams` says
+              whether the link is really there.
+    """
     start = _dt.datetime.fromisoformat(start) if isinstance(start, str) else start
     if end is None:
         end = start + _dt.timedelta(minutes=minutes)
@@ -622,25 +681,784 @@ def new_appointment(subject, start, end=None, minutes=60, location=None,
     # com_date: a plain datetime arrives one UTC offset early (10:00 -> 09:00).
     raw.Start = office.com_date(start)
     raw.End = office.com_date(end)
+    room_row = _room_row(room) if room else None
     if location:
         raw.Location = location
     if reminder_minutes is not None:
         raw.ReminderSet = True
         raw.ReminderMinutesBeforeStart = reminder_minutes
-    if attendees:
+    invited = [(p, 1) for p in _as_list(attendees)] + \
+              [(p, 2) for p in _as_list(optional)]
+    if room_row:
+        invited.append((room_row["email"] or room_row["name"], 3))
+    if invited:
         raw.MeetingStatus = 1                              # olMeeting
-        for person in attendees:
-            raw.Recipients.Add(person)
+        for person, kind in invited:
+            raw.Recipients.Add(person).Type = kind         # 1 req, 2 opt, 3 resource
         raw.Recipients.ResolveAll()
-    if body is not None:
+    if body is not None and html is None:
         raw.Body = body
     if display:
         raw.Display(False)
+    shown = (raw.Location or "").lower() if room_row else ""
+    if room_row and not location and not any(
+            x and x.lower() in shown for x in (room_row["name"], room_row.get("email"))):
+        # Outlook writes an invited room into Location itself; setting it as
+        # well showed the room twice ("Vértes; Vértes"), so only fill a gap.
+        raw.Location = "; ".join(x for x in (raw.Location, room_row["name"]) if x)
+    description = None
     if html is not None:
-        # AppointmentItem has no HTMLBody; RTFBody is the rich route and is
-        # not worth the trouble for a description. Plain text it is.
-        raw.Body = re.sub(r"<[^>]+>", "", html)
-    return _Guarded(raw)
+        description = _write_description(raw, html, displayed=display)
+    teams_note = None
+    if teams:
+        teams_note = _add_teams(raw) if display else (
+            "not added: the item was not displayed (display=False)")
+    out = _Composed(_Guarded(raw))
+    if description:
+        out["description"] = description
+    if teams:
+        out["teams_note"] = teams_note
+        if not out.get("teams"):
+            out["status"] = out.get("status", "") + (
+                " — Teams link NOT added: ask the user to press 'Teams meeting'"
+                " in the ribbon before sending")
+    return out
+
+
+def _as_list(value):
+    if not value:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def _write_description(raw, html, displayed=True):
+    """A rich description. AppointmentItem has no HTMLBody, and the open
+    item's Word editor silently ignores Range.InsertFile of an .htm (measured:
+    returns, inserts nothing). So the HTML is parsed here and rebuilt with
+    Word calls — paragraphs, bold/italic/underline, bullet and numbered
+    lists, clickable links. Without an open window the text goes in plain
+    and the answer says so."""
+    blocks = _html_blocks(html)
+    if displayed:
+        try:
+            doc = raw.GetInspector.WordEditor
+            _blocks_to_word(doc, blocks)
+            return "formatted"
+        except Exception:
+            pass
+    lines = []
+    for block in blocks:
+        text = "".join(t if not href or href == t else f"{t} ({href})"
+                       for t, _, href in block["runs"])
+        lines.append(("• " if block["list"] else "") + text.replace("\v", "\n"))
+    raw.Body = "\n".join(lines)
+    return "plain text (the formatted route was not available)"
+
+
+def _html_blocks(html):
+    """Simple HTML as paragraphs of runs: [{"list": None|"ul"|"ol",
+    "runs": [(text, {"b","i","u"}, href)]}]. Enough for a description:
+    p, div, br, h1-h6, b/strong, i/em, u, a, ul/ol/li, tr/td."""
+    from html.parser import HTMLParser
+
+    blocks, lists, style, links = [], [], {"b": 0, "i": 0, "u": 0}, []
+    current = {"list": None, "runs": []}
+
+    def new_block(list_kind=None):
+        nonlocal current
+        if current["runs"]:
+            blocks.append(current)
+        current = {"list": list_kind, "runs": []}
+
+    class Parser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag in ("p", "div", "tr", "ul", "ol") or tag[:1] == "h" and tag[1:].isdigit():
+                new_block(lists[-1] if lists and tag not in ("ul", "ol") else None)
+                if tag in ("ul", "ol"):
+                    lists.append(tag)
+                if tag[:1] == "h" and tag[1:].isdigit():
+                    style["b"] += 1
+            elif tag == "li":
+                new_block(lists[-1] if lists else "ul")
+            elif tag == "br":
+                current["runs"].append(("\v", frozenset(), None))
+            elif tag in ("b", "strong"):
+                style["b"] += 1
+            elif tag in ("i", "em"):
+                style["i"] += 1
+            elif tag == "u":
+                style["u"] += 1
+            elif tag == "a":
+                links.append(dict(attrs).get("href"))
+            elif tag == "td" and current["runs"]:
+                current["runs"].append(("\t", frozenset(), None))
+
+        def handle_endtag(self, tag):
+            if tag in ("ul", "ol"):
+                if lists:
+                    lists.pop()
+                new_block(lists[-1] if lists else None)
+            elif tag in ("p", "div", "li", "tr") or tag[:1] == "h" and tag[1:].isdigit():
+                new_block(lists[-1] if lists and tag != "li" else None)
+                if tag[:1] == "h" and tag[1:].isdigit():
+                    style["b"] = max(0, style["b"] - 1)
+            elif tag in ("b", "strong", "i", "em", "u"):
+                key = {"strong": "b", "em": "i"}.get(tag, tag)
+                style[key] = max(0, style[key] - 1)
+            elif tag == "a" and links:
+                links.pop()
+
+        def handle_data(self, data):
+            text = re.sub(r"\s+", " ", data)
+            if not current["runs"] or current["runs"][-1][0].endswith(("\v", "\t")):
+                text = text.lstrip()
+            if text:
+                fmt = frozenset(k for k, v in style.items() if v)
+                current["runs"].append((text, fmt, links[-1] if links else None))
+
+    parser = Parser(convert_charrefs=True)
+    parser.feed(html)
+    parser.close()
+    new_block()
+    for block in blocks:
+        if block["runs"]:
+            t, fmt, href = block["runs"][-1]
+            block["runs"][-1] = (t.rstrip(" "), fmt, href)
+    return [b for b in blocks if "".join(r[0] for r in b["runs"]).strip()]
+
+
+def _blocks_to_word(doc, blocks):
+    """Write the blocks at the top of a Word document (an Outlook item's
+    editor), then format by offset. Ends with a paragraph mark, so whatever
+    the editor held (the signature, a Teams block) stays below, untouched."""
+    text = "".join("".join(r[0] for r in b["runs"]) + "\r" for b in blocks)
+    doc.Range(0, 0).InsertBefore(text)
+    tail = doc.Content.End - len(text)                     # what was there before
+    runs, lists, pos = [], [], 0
+    for block in blocks:
+        start = pos
+        for t, fmt, href in block["runs"]:
+            if fmt or href:
+                runs.append((pos, pos + len(t), fmt, href))
+            pos += len(t)
+        pos += 1                                           # the paragraph mark
+        # consecutive list paragraphs of one kind become one list
+        if block["list"] and lists and lists[-1][0] == block["list"] \
+                and lists[-1][2] == start:
+            lists[-1] = (block["list"], lists[-1][1], pos)
+        elif block["list"]:
+            lists.append((block["list"], start, pos))
+    # Lists and fonts add no characters; a hyperlink does (its field code),
+    # so links go last and back to front, keeping every offset valid.
+    for kind, a, b in lists:
+        fmt = doc.Range(a, b).ListFormat
+        fmt.ApplyNumberDefault() if kind == "ol" else fmt.ApplyBulletDefault()
+    for a, b, fmt, _ in runs:
+        rng = doc.Range(a, b)
+        if "b" in fmt:
+            rng.Font.Bold = True
+        if "i" in fmt:
+            rng.Font.Italic = True
+        if "u" in fmt:
+            rng.Font.Underline = 1
+    for a, b, _, href in sorted(runs, key=lambda r: -r[0]):
+        if href:
+            doc.Hyperlinks.Add(doc.Range(a, b), href)
+    if ai_mark.enabled():
+        # after the links, whose own style would otherwise replace the mark
+        ai_mark.mark_word(doc.Range(0, doc.Content.End - tail))
+
+
+# ------------------------------------------------------------------ Teams ---
+
+# A Teams join link, old (l/meetup-join) and new (meet/<id>) form.
+_TEAMS_LINK = re.compile(r"teams\.microsoft\.com/(l/meetup-join|meet/)", re.I)
+_TEAMS_WAIT_SECONDS = 25
+
+# There is no Outlook object-model call that adds a Teams meeting: the Teams
+# add-in does it from its ribbon button, so this presses that button through
+# UI Automation. Matching by name covers the English and Hungarian ribbon.
+_TEAMS_PS = r"""
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$w = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]%d)
+$c = New-Object Windows.Automation.PropertyCondition(
+  [Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [Windows.Automation.ControlType]::Button)
+$b = $w.FindAll([Windows.Automation.TreeScope]::Descendants, $c) |
+  Where-Object { $_.Current.Name -match '(?i)teams.*(meeting|megbesz|rtekezlet)|^(?i)(meeting|megbesz|rtekezlet).*teams' } |
+  Select-Object -First 1
+if (-not $b) { 'no-button'; exit }
+$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+'invoked: ' + $b.Current.Name
+"""
+
+
+def has_teams(item):
+    """True if the item's text carries a Teams join link."""
+    try:
+        return bool(_TEAMS_LINK.search(_unwrap(item).Body or ""))
+    except Exception:
+        return False
+
+
+def _inspector_hwnd(raw):
+    inspector = raw.GetInspector
+    try:
+        import pythoncom
+        import win32com.axcontrol  # noqa: F401  registers PyIOleWindow
+        ole = inspector._oleobj_.QueryInterface(pythoncom.IID_IOleWindow)
+        return ole.GetWindow()
+    except Exception:
+        pass
+    import win32gui
+    caption = inspector.Caption
+    found = []
+
+    def visit(hwnd, _):
+        if (win32gui.GetClassName(hwnd) == "rctrl_renwnd32"
+                and win32gui.GetWindowText(hwnd) == caption):
+            found.append(hwnd)
+    win32gui.EnumWindows(visit, None)
+    return found[0] if found else None
+
+
+def _add_teams(raw):
+    """Press the Teams add-in's button on the open item and wait for the link.
+    Returns a short note for the answer."""
+    import subprocess
+    import time
+    if has_teams(raw):
+        return "already there (Outlook adds Teams to new meetings here)"
+    try:
+        hwnd = _inspector_hwnd(raw)
+    except Exception as e:
+        return f"not added: could not find the meeting window ({e})"
+    if not hwnd:
+        return "not added: could not find the meeting window"
+    try:
+        run = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             _TEAMS_PS % hwnd],
+            capture_output=True, text=True, timeout=40,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        said = (run.stdout or "").strip().splitlines()
+        said = said[-1] if said else (run.stderr or "").strip()[:200]
+    except Exception as e:
+        return f"not added: could not press the Teams button ({e})"
+    if not said.startswith("invoked"):
+        return ("not added: no Teams meeting button on this item's ribbon "
+                f"({said or 'no answer'}) — is the Teams add-in enabled?")
+    deadline = time.time() + _TEAMS_WAIT_SECONDS
+    while time.time() < deadline:
+        time.sleep(0.5)
+        try:
+            import pythoncom
+            pythoncom.PumpWaitingMessages()
+        except Exception:
+            pass
+        if has_teams(raw):
+            return "added by the Teams add-in"
+    return ("button pressed, but no join link appeared within "
+            f"{_TEAMS_WAIT_SECONDS}s — check the open item")
+
+
+# ------------------------------------------------------------- scheduling ---
+#
+# Free/busy comes from Exchange through Recipient.FreeBusy / AddressEntry.
+# GetFreeBusy, which anyone may read for a colleague — the same data the
+# Scheduling Assistant shows. Measured here: the string starts at MIDNIGHT of
+# the given date (whatever its time of day), one character per interval, about
+# 29 days long; 0 free, 1 tentative, 2 busy, 3 out of office, 4 working
+# elsewhere. The date is passed at noon through com_date, so neither the UTC
+# shift nor a DST edge can move it to the previous day.
+#
+# Colleagues' working hours are NOT readable over COM (their calendar's
+# settings item is refused without delegate rights; measured). The user's own
+# are (IPM.Configuration.WorkHours), and they are the default window.
+
+FB_STATUS = {"0": "free", "1": "tentative", "2": "busy",
+             "3": "out_of_office", "4": "working_elsewhere"}
+_FB_RANK = {"0": 0, "4": 1, "1": 2, "2": 3, "3": 4}   # worst one wins in a slot
+_ROOM_CAPACITY = "http://schemas.microsoft.com/mapi/proptag/0x08070003"
+_DISPLAY_TYPE_EX = "http://schemas.microsoft.com/mapi/proptag/0x39050003"
+_ROAMING_XML = "http://schemas.microsoft.com/mapi/proptag/0x7C080102"
+_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday",
+         "saturday", "sunday"]
+DEFAULT_HOURS = {"start": "08:00", "end": "16:30", "days": [0, 1, 2, 3, 4]}
+_MAX_DAYS = 28
+
+
+def _parse_workhours(xml):
+    """The user's working hours from Outlook's WorkHours XML, or None."""
+    if isinstance(xml, (bytes, bytearray, memoryview)):
+        xml = bytes(xml).decode("utf-8", "replace")
+    start = re.search(r"<Start>(\d{1,2}:\d{2})", xml or "")
+    end = re.search(r"<End>(\d{1,2}:\d{2})", xml or "")
+    days = re.search(r"<WorkDays>([^<]*)</WorkDays>", xml or "")
+    if not (start and end):
+        return None
+    names = (days.group(1).lower().split() if days else [])
+    day_idx = [i for i, d in enumerate(_DAYS) if d in names] or DEFAULT_HOURS["days"]
+    return {"start": start.group(1).zfill(5), "end": end.group(1).zfill(5),
+            "days": day_idx}
+
+
+def working_hours():
+    """The user's own working hours as set in Outlook (start, end, workdays
+    0=Monday). Colleagues' are not readable over COM; this is the window
+    find_meeting_times assumes for everyone unless told otherwise."""
+    try:
+        cal = _raw_folder("calendar")
+        storage = cal.GetStorage("IPM.Configuration.WorkHours", 2)  # by class
+        parsed = _parse_workhours(storage.PropertyAccessor.GetProperty(_ROAMING_XML))
+        if parsed:
+            return {**parsed, "source": "your Outlook working hours"}
+    except Exception:
+        pass
+    return {**DEFAULT_HOURS, "source": "default (yours could not be read)"}
+
+
+def _hours(hours):
+    if hours is None:
+        return working_hours()
+    if isinstance(hours, dict):
+        return {**DEFAULT_HOURS, "source": "given", **hours}
+    start, end = hours[0], hours[1]
+    return {**DEFAULT_HOURS, "start": start, "end": end, "source": "given"}
+
+
+def _minutes(hhmm):
+    h, m = str(hhmm).split(":")[:2]
+    return int(h) * 60 + int(m)
+
+
+def _day0(value):
+    """The midnight a window starts from."""
+    return _dt.datetime(value.year, value.month, value.day)
+
+
+def _when(value, default):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        value = _dt.datetime.fromisoformat(value)
+    elif isinstance(value, _dt.date) and not isinstance(value, _dt.datetime):
+        value = _dt.datetime(value.year, value.month, value.day)
+    return value.replace(tzinfo=None)
+
+
+def _fb_blocks(fb, day0, interval, start, end):
+    """Merged non-free stretches of a free/busy string within [start, end)."""
+    out = []
+    first = max(0, int((start - day0).total_seconds() // 60 // interval))
+    last = min(len(fb), -(-int((end - day0).total_seconds() // 60) // interval))
+    i = first
+    while i < last:
+        code = fb[i]
+        j = i
+        while j < last and fb[j] == code:
+            j += 1
+        if code != "0":
+            out.append({"start": _iso(day0 + _dt.timedelta(minutes=i * interval)),
+                        "end": _iso(day0 + _dt.timedelta(minutes=j * interval)),
+                        "status": FB_STATUS.get(code, code)})
+        i = j
+    return out
+
+
+def _fb_worst(fb, day0, interval, start, end):
+    """The worst status code in [start, end); '?' past the string's end."""
+    a = int((start - day0).total_seconds() // 60 // interval)
+    b = -(-int((end - day0).total_seconds() // 60) // interval)
+    if a < 0 or b > len(fb):
+        return "?"
+    chars = fb[a:b] or "0"
+    return max(chars, key=lambda c: _FB_RANK.get(c, 5))
+
+
+def _resolve_raw(name):
+    """(row, raw recipient) for a name or address; row has resolved False
+    when the address book has no single match (two Smiths: ask the user)."""
+    ns = _raw_ns()
+    recipient = ns.CreateRecipient(str(name))
+    ok = False
+    try:
+        ok = bool(recipient.Resolve())
+    except Exception:
+        pass
+    row = {"query": str(name), "resolved": ok}
+    if ok:
+        entry = recipient.AddressEntry
+        row["name"] = entry.Name
+        email = None
+        try:
+            user = entry.GetExchangeUser()
+            email = user.PrimarySmtpAddress if user is not None else None
+        except Exception:
+            pass
+        row["email"] = email or entry.Address
+    return row, recipient
+
+
+def _free_busy_string(recipient_or_entry, day0, interval):
+    when = office.com_date(day0 + _dt.timedelta(hours=12))
+    if hasattr(recipient_or_entry, "GetFreeBusy"):
+        return recipient_or_entry.GetFreeBusy(when, interval, True)
+    return recipient_or_entry.FreeBusy(when, interval, True)
+
+
+def _people_fb(people, day0, interval, include_me):
+    """Resolve everyone and fetch their free/busy. Returns (rows, unresolved);
+    each row carries its string under "_fb" (None if Exchange gave none)."""
+    rows, unresolved = [], []
+    if include_me:
+        me = _raw_ns().CurrentUser
+        row = {"query": "me", "resolved": True, "name": me.Name, "me": True}
+        try:
+            user = me.AddressEntry.GetExchangeUser()
+            row["email"] = user.PrimarySmtpAddress if user else me.Address
+        except Exception:
+            row["email"] = None
+        entries = [(row, me.AddressEntry)]
+    else:
+        entries = []
+    for person in _as_list(people):
+        row, recipient = _resolve_raw(person)
+        if not row["resolved"]:
+            unresolved.append(row["query"])
+            continue
+        if any(r["email"] and r["email"] == row["email"] for r, _ in entries):
+            continue
+        entries.append((row, recipient))
+    for row, source in entries:
+        try:
+            row["_fb"] = _free_busy_string(source, day0, interval)
+        except Exception as e:
+            row["_fb"] = None
+            row["free_busy"] = f"unavailable ({e})"
+        rows.append(row)
+    return rows, unresolved
+
+
+def _away_days(fb, day0, interval, start, end, hours):
+    """Working days on which out-of-office covers at least half the hours."""
+    out = []
+    day = _day0(start)
+    while day < end:
+        if day.weekday() in hours["days"]:
+            a = day + _dt.timedelta(minutes=_minutes(hours["start"]))
+            b = day + _dt.timedelta(minutes=_minutes(hours["end"]))
+            i = int((a - day0).total_seconds() // 60 // interval)
+            j = int((b - day0).total_seconds() // 60 // interval)
+            chunk = fb[max(i, 0):max(j, 0)]
+            if chunk and chunk.count("3") * 2 >= len(chunk):
+                out.append(day.date().isoformat())
+        day += _dt.timedelta(days=1)
+    return out
+
+
+def free_busy(people, start=None, end=None, days=1, interval=15,
+              include_me=False, hours=None):
+    """Who is busy when: for each person (names or addresses), the busy,
+    tentative, out-of-office and working-elsewhere stretches in the window,
+    plus the working days they are away (out of office). Read-only; the same
+    data Outlook's Scheduling Assistant shows. Names that do not resolve to
+    exactly one person come back under `unresolved` — ask the user."""
+    now = _dt.datetime.now().replace(second=0, microsecond=0)
+    start = _when(start, _day0(now))
+    end = _when(end, start + _dt.timedelta(days=days))
+    if (end - start).days > _MAX_DAYS:
+        raise OfficeError(f"window too long: free/busy covers about {_MAX_DAYS} days",
+                          "ask for a shorter window, or two")
+    hours = _hours(hours)
+    day0 = _day0(start)
+    rows, unresolved = _people_fb(people, day0, interval, include_me)
+    for row in rows:
+        fb = row.pop("_fb")
+        if fb is None:
+            continue
+        row["blocks"] = _fb_blocks(fb, day0, interval, start, end)
+        row["away_days"] = _away_days(fb, day0, interval, start, end, hours)
+    return {"from": _iso(start), "to": _iso(end), "people": rows,
+            "unresolved": unresolved, "working_hours": hours}
+
+
+# ---------------------------------------------------------------- rooms ---
+
+_ROOM_LISTS = ("all rooms", "összes helyiség", "minden helyiség")
+_ROOM_CACHE = {"at": 0.0, "rows": None}
+_ROOM_CACHE_SECONDS = 3600
+
+
+def _room_entries():
+    """Address entries of the meeting rooms: the "All Rooms" list, else every
+    entry of the (offline) GAL whose display type is a room (DT_ROOM = 7).
+    The online lists drop out whenever Outlook briefly loses Exchange
+    ("temporarily lost contact"), measured here mid-session; the offline GAL
+    scan still works then, it is only slower (~13 s for 360 entries)."""
+    lists = _raw_ns().AddressLists
+    for i in range(1, lists.Count + 1):
+        al = lists.Item(i)
+        if al.Name.lower() in _ROOM_LISTS:
+            try:
+                entries = al.AddressEntries
+                return [entries.Item(k) for k in range(1, entries.Count + 1)]
+            except Exception:
+                break
+    galleries = [lists.Item(i) for i in range(1, lists.Count + 1)
+                 if "offline" in lists.Item(i).Name.lower()]
+    try:
+        galleries.append(_raw_ns().GetGlobalAddressList())
+    except Exception:
+        pass
+    for gal in galleries:
+        out = []
+        try:
+            entries = gal.AddressEntries
+            for k in range(1, entries.Count + 1):
+                entry = entries.Item(k)
+                try:
+                    if entry.PropertyAccessor.GetProperty(_DISPLAY_TYPE_EX) & 0xFF == 7:
+                        out.append(entry)
+                except Exception:
+                    pass
+        except Exception:
+            continue
+        if out:
+            return out
+    raise OfficeError("could not read the meeting rooms from the address book",
+                      "Outlook may have lost its Exchange connection for a "
+                      "moment; try again shortly")
+
+
+def _all_rooms():
+    """Every room as {name, email, capacity}, cached for an hour: rooms do not
+    change mid-session, and the fallback scan is slow."""
+    import time
+    if _ROOM_CACHE["rows"] is None or time.time() - _ROOM_CACHE["at"] > _ROOM_CACHE_SECONDS:
+        _ROOM_CACHE["rows"] = [_room_info(e) for e in _room_entries()]
+        _ROOM_CACHE["at"] = time.time()
+    return [dict(r) for r in _ROOM_CACHE["rows"]]
+
+
+def _room_info(entry):
+    row = {"name": entry.Name, "email": None, "capacity": None}
+    try:
+        user = entry.GetExchangeUser()
+        row["email"] = user.PrimarySmtpAddress if user else entry.Address
+    except Exception:
+        row["email"] = getattr(entry, "Address", None)
+    try:
+        row["capacity"] = int(entry.PropertyAccessor.GetProperty(_ROOM_CAPACITY))
+    except Exception:
+        pass
+    return row
+
+
+def _rooms_raw(min_capacity=None, query=None):
+    """Matching rooms, smallest that fits first, as (row, recipient) — the
+    recipient is what free/busy is read from."""
+    out = []
+    for row in _all_rooms():
+        if query and query.lower() not in (row["name"] + " " + (row["email"] or "")).lower():
+            continue
+        if min_capacity and (row["capacity"] is None or row["capacity"] < min_capacity):
+            continue
+        out.append(row)
+    out.sort(key=lambda r: (r["capacity"] is None, r["capacity"] or 0, r["name"]))
+    return [(row, _ResolveLater(row)) for row in out]
+
+
+class _ResolveLater:
+    """Free/busy source for a room row, resolved only when it is asked for."""
+
+    def __init__(self, row):
+        self.row = row
+
+    def FreeBusy(self, when, interval, complete):
+        _, recipient = _resolve_raw(self.row["email"] or self.row["name"])
+        return recipient.FreeBusy(when, interval, complete)
+
+
+def find_rooms(min_capacity=None, start=None, end=None, minutes=60,
+               query=None, interval=15):
+    """Meeting rooms from the address book with their capacity, smallest
+    that fits first. With start (and end or minutes), each row also says
+    whether the room is free then. Rooms with no capacity on record are left
+    out when min_capacity is given."""
+    rows = _rooms_raw(min_capacity, query)
+    if start is None:
+        return [row for row, _ in rows]
+    start = _when(start, None)
+    end = _when(end, start + _dt.timedelta(minutes=minutes))
+    day0 = _day0(start)
+    out = []
+    for row, entry in rows:
+        try:
+            fb = _free_busy_string(entry, day0, interval)
+            row["free"] = _fb_worst(fb, day0, interval, start, end) == "0"
+        except Exception:
+            row["free"] = None
+        out.append(row)
+    return out
+
+
+def _room_row(room):
+    """A find_rooms row for whatever was passed as room=."""
+    if isinstance(room, dict):
+        return room
+    text = str(room).lower()
+    for row, _ in _rooms_raw():
+        if text in (row["email"] or "").lower() or text in row["name"].lower():
+            return row
+    row, _ = _resolve_raw(room)
+    if not row["resolved"]:
+        raise OfficeError(f"no meeting room matches {room!r}",
+                          "find_rooms() lists them, with capacity")
+    return {"name": row["name"], "email": row["email"], "capacity": None}
+
+
+# ------------------------------------------------------- meeting times ---
+
+def _round_up(value, step):
+    minutes = value.hour * 60 + value.minute
+    up = -(-minutes // step) * step
+    return _day0(value) + _dt.timedelta(minutes=up)
+
+
+def _spread(slots, limit):
+    """Up to `limit` slots, taking one per day in turn so the options do not
+    all fall on the first morning."""
+    by_day = {}
+    for s in slots:
+        by_day.setdefault(s["start"][:10], []).append(s)
+    days = sorted(by_day)
+    out, rnd = [], 0
+    while len(out) < limit and any(len(by_day[d]) > rnd for d in days):
+        for d in days:
+            if rnd < len(by_day[d]) and len(out) < limit:
+                out.append(by_day[d][rnd])
+        rnd += 1
+    return sorted(out, key=lambda s: s["start"])
+
+
+def find_meeting_times(people, minutes=60, start=None, days=5, end=None,
+                       hours=None, step=30, include_me=True, room=None,
+                       limit=6, interval=15):
+    """Times when everyone is free, within working hours, for a meeting of
+    `minutes`. Read-only: nothing is booked.
+
+    people      names or addresses; the user is included unless include_me=False
+    start/days  the window (default: from now, 5 days); end= instead of days
+    hours       working hours: default the user's own from Outlook (colleagues'
+                are not readable); ("09:00", "15:00") or a dict overrides
+    room        True (room for everyone), a number (capacity) or None. Each
+                slot then lists free rooms that fit, smallest first.
+
+    Answer: `slots` — fully free ones first, spread over the days; if there
+    are none, the least bad with each conflict named. `people` lists everyone
+    resolved with their `away_days` (out of office); `unresolved` names that
+    did not match exactly one person — ask the user, do not guess.
+    """
+    now = _dt.datetime.now().replace(second=0, microsecond=0)
+    start = _when(start, now)
+    end = _when(end, start + _dt.timedelta(days=days))
+    if (end - start).days > _MAX_DAYS:
+        raise OfficeError(f"window too long: free/busy covers about {_MAX_DAYS} days",
+                          "search a shorter window")
+    hours = _hours(hours)
+    day0 = _day0(start)
+    rows, unresolved = _people_fb(people, day0, interval, include_me)
+    known = [r for r in rows if r.get("_fb")]
+
+    capacity = None
+    if room is True:
+        capacity = len(rows) + len(unresolved)
+    elif isinstance(room, int) and not isinstance(room, bool):
+        capacity = room
+    rooms = []
+    if room:
+        for row, entry in _rooms_raw(capacity):
+            try:
+                rooms.append((row, _free_busy_string(entry, day0, interval)))
+            except Exception:
+                pass
+
+    candidates = []
+    day = day0
+    earliest = max(start, _round_up(now, step))
+    while day < end:
+        if day.weekday() in hours["days"]:
+            t = day + _dt.timedelta(minutes=_minutes(hours["start"]))
+            close = day + _dt.timedelta(minutes=_minutes(hours["end"]))
+            while t + _dt.timedelta(minutes=minutes) <= close:
+                t_end = t + _dt.timedelta(minutes=minutes)
+                if t >= earliest and t_end <= end:
+                    candidates.append(_score(t, t_end, known, rooms, day0,
+                                             interval, bool(room)))
+                t += _dt.timedelta(minutes=step)
+        day += _dt.timedelta(days=1)
+
+    free = [c for c in candidates if not c["conflicts"] and not c["tentative"]
+            and (not room or c["rooms"])]
+    if len(free) >= limit:
+        chosen = _spread(free, limit)
+        note = None
+    else:
+        free_ids = {id(c) for c in free}
+        rest = [c for c in candidates if id(c) not in free_ids]
+        rest.sort(key=lambda c: (len(c["conflicts"]), bool(room) and not c["rooms"],
+                                 len(c["tentative"]), c["start"]))
+        chosen = sorted(free, key=lambda c: c["start"]) + rest[:limit - len(free)]
+        note = ("no time suits everyone in this window" if not free else
+                f"only {len(free)} time(s) suit everyone; the rest have conflicts")
+    for row in rows:
+        fb = row.pop("_fb", None)
+        if fb:
+            row["away_days"] = _away_days(fb, day0, interval, start, end, hours)
+    notes = [note] if note else []
+    if unresolved:
+        notes.append("some names did not resolve — their calendars are NOT "
+                     "in this answer; ask the user who they meant")
+    blind = [r.get("name") or r["query"] for r in rows if r.get("free_busy")]
+    if blind:
+        notes.append(f"no free/busy for {', '.join(blind)} — not checked")
+    out = {"minutes": minutes, "from": _iso(start), "to": _iso(end),
+           "working_hours": hours, "people": rows, "unresolved": unresolved,
+           "slots": [_tidy(s) for s in chosen]}
+    if room:
+        out["room_capacity"] = capacity
+        if not rooms:
+            notes.append("no meeting room on record fits that many")
+    if notes:
+        out["note"] = "; ".join(notes)
+    return out
+
+
+def _score(t, t_end, people, rooms, day0, interval, want_room):
+    slot = {"start": _iso(t), "end": _iso(t_end), "conflicts": [],
+            "tentative": [], "remote": []}
+    for row in people:
+        code = _fb_worst(row["_fb"], day0, interval, t, t_end)
+        who = row.get("name") or row["query"]
+        if code in ("2", "3"):
+            slot["conflicts"].append({"name": who, "status": FB_STATUS[code]})
+        elif code == "1":
+            slot["tentative"].append(who)
+        elif code == "4":
+            slot["remote"].append(who)
+        elif code == "?":
+            slot["conflicts"].append({"name": who, "status": "unknown"})
+    if want_room:
+        slot["rooms"] = [dict(r) for r, fb in rooms
+                         if _fb_worst(fb, day0, interval, t, t_end) == "0"][:3]
+    return slot
+
+
+def _tidy(slot):
+    """The slot as the answer shows it: empty lists left out."""
+    return {k: v for k, v in slot.items()
+            if not (k in ("tentative", "remote") and not v)}
 
 
 # -------------------------------------------------------------- contacts ---

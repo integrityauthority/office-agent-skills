@@ -11,7 +11,7 @@ them from a URL.
 
 | Skill | What it does | Needs |
 |---|---|---|
-| [`office-live`](.agents/skills/office-live) | Reads and edits the Word, Excel or PowerPoint document the user has **open**, over COM. Word edits land as tracked revisions. | Windows, Office, `pywin32` |
+| [`office-live`](.agents/skills/office-live) | Reads and edits the Word, Excel or PowerPoint document the user has **open**, over COM. Word edits land as tracked revisions. In classic Outlook it composes mail and organises meetings: colleagues' free/busy and leave, a common free time, a free meeting room by capacity, a Teams link and a formatted description — opened for the user to send. | Windows, Office, `pywin32` |
 | [`m365-graph`](.agents/skills/m365-graph) | Searches the signed-in user's own Outlook mail, OneDrive and SharePoint documents, Teams chats and calendar, through the Microsoft Graph REST API. Read-only by default. | `msal`, a work or school account |
 | [`file-reader`](.agents/skills/file-reader) | Reads files on disk in one call: PDF (scanned pages through Windows OCR, or an OCR server you configure), Outlook `.msg` and `.eml` e-mails with their attachments, Word, Excel, PowerPoint, HTML, text. Read-only. | `pypdfium2`, `olefile`; any OS |
 
@@ -96,7 +96,7 @@ wherever you are:
 
 | Plugin | What it gives the agent | Hermes tools |
 |---|---|---|
-| `office-connector` | Work in the Word, Excel, PowerPoint and Outlook windows you have open, and write new documents in front of you (Windows) | `office_status`, `office_exec`, `office_reset` |
+| `office-connector` | Work in the Word, Excel, PowerPoint and Outlook windows you have open, write new documents in front of you, and organise meetings in Outlook (free/busy, rooms, Teams) (Windows) | `office_status`, `office_exec`, `office_reset` |
 | `ms-graph-connector` | Read your own Microsoft 365: Outlook mail, OneDrive and SharePoint files, Teams chats, calendar | `m365_status`, `m365_login`, `m365_search`, `m365_get` |
 | `file-connector` | Read and search PDF and images (with OCR for scanned pages and pictures), .msg and .eml e-mails with attachments, Word, Excel and PowerPoint files and .zip archives from disk; tabulate a folder of letters or documents | `file_read`, `file_find`, `file_collect`, `file_unpack`, `file_attachments`, `file_render` |
 
