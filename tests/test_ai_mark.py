@@ -282,6 +282,8 @@ def test_outlook_fragment_carries_the_mark_only_when_on(monkeypatch):
     fragment = outlook._fragment(body="Hello\n\nSecond paragraph")
     assert "text-underline:thick" in fragment and "#0F9ED5" in fragment
     assert fragment.count("<div") == 1                     # one div around it all
+    # text-decoration-color made Outlook draw a second, thin line (2026-12-02).
+    assert "text-decoration-color" not in fragment
 
 
 # ----------------------------------------------------------------- by hand ---

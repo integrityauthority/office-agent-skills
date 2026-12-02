@@ -65,10 +65,14 @@ def color_com(hex_color: str | None = None) -> int:
 
 
 def css() -> str:
-    """The same mark in HTML. Outlook's editor reads the mso properties."""
+    """The same mark in HTML. Outlook's editor reads the mso properties.
+
+    No text-decoration-color: with it, Outlook's editor drew a second, thin
+    underline in the text colour above the thick coloured one (checked on a
+    live draft, 2026-12-02). Without it the draft shows one thick line in the
+    mark colour."""
     c = color()
-    return (f"text-decoration:underline;text-underline:thick;"
-            f"text-decoration-color:{c};text-underline-color:{c}")
+    return f"text-decoration:underline;text-underline:thick;text-underline-color:{c}"
 
 
 def describe() -> dict:
