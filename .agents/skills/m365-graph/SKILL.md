@@ -51,8 +51,12 @@ in the browser, and do not call `/preview`: the browser viewer does not expose t
 - In Hermes do not run `mg` / `microsoft_graph.py` through `terminal` or
   `execute_code`. The `mg` and `graph()` examples below are for agents
   without the plugin; the same Graph paths work in `m365_get`.
-- There is **no write tool**. Sending mail, creating a calendar event or
-  writing a file: tell the user this Hermes cannot do it, and stop.
+- There is **no write tool** here. A new mail, a reply, a forward or a
+  meeting invitation is the office-live skill's job (`office_exec`): it
+  composes the item in classic Outlook and opens it for the user, who
+  presses Send. Only if `office_exec` is not available either, or for any
+  other write (a file on OneDrive or SharePoint, a Teams message, sending
+  without the user), tell the user this Hermes cannot do it, and stop.
 - At most 3 `m365_search` calls with different wordings for one question.
   If they find nothing, report that and ask for other keywords; do not keep
   rephrasing. Do not page through whole folders or mailboxes: open only the
@@ -228,7 +232,8 @@ Graph documentation says.
 
 ## Writing — closed by default
 
-**In Hermes there is no write tool**: say so and stop. The rest of this
+**In Hermes there is no write tool**: mail and meetings go through
+office-live, as above; for anything else say so and stop. The rest of this
 section is for agents without the plugin.
 
 `graph()` **refuses every non-GET call** unless the caller names a write area
