@@ -1,10 +1,10 @@
 ---
 name: office-live
-description: Work live in the user's running Microsoft Office on Windows over COM — read and edit the OPEN Word, Excel or PowerPoint document, create a NEW one in front of the user, and in classic Outlook search and read mail, compose new mail, replies and forwards with attachments, use contacts and the calendar, and book meetings (free/busy, rooms, Teams). Use when the user refers to "this document", "the open file", "my selection", "my inbox", "reply to that email", "my calendar", or asks for a new report, letter or table in Word, Excel or PowerPoint: open it with new_doc and write it there so they watch it take shape; when asked to open Word or Excel, start it and open the document there. Outlook items are composed and shown for review — this skill never sends or saves mail. Non-ASCII text (accents, dashes) goes through office_exec only, never computer-use typing or a .vbs/.ps1 script, which corrupt it. Do NOT use to fill a template file or batch-produce files nobody watches, and do NOT use on non-Windows machines.
+description: 'Work live in the user''s running Microsoft Office on Windows over COM — read and edit the OPEN Word, Excel or PowerPoint document, create a NEW one in front of the user, and in classic Outlook search and read mail, compose new mail, replies and forwards with attachments, use contacts and the calendar, and book meetings (free/busy, rooms, Teams). Use when the user refers to "this document", "the open file", "my selection", "my inbox", "reply to that email", "my calendar", or asks for a new report, letter or table in Word, Excel or PowerPoint: open it with new_doc and write it there so they watch it take shape; when asked to open Word or Excel, start it and open the document there. Outlook items are composed and shown for review — this skill never sends or saves mail. Non-ASCII text (accents, dashes) goes through office_exec only, never computer-use typing or a .vbs/.ps1 script, which corrupt it. Do NOT use to fill a template file or batch-produce files nobody watches, and do NOT use on non-Windows machines.'
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.1"
+  version: "2.7.2"
   author: Integritás Hatóság
 ---
 
@@ -77,8 +77,8 @@ calls break: a stray `}` or a `\xe9` makes the whole call invalid.
 Accented letters and every other non-ASCII character must be an ordinary Python
 string inside `office_exec`. COM receives that string as Unicode, so `á`,
 `ő` and an en dash arrive in Word unchanged. Write them as they are. Do not
-spell them as `\xe9` or `ő`: JSON has no `\x`, and re-typing a text in
-escaped form garbles words (`Csináltam` came out as `Csinéltem`).
+spell them as `\xe9` or `\u00e9`: JSON has no `\x`, and re-typing a text in
+escaped form garbles words (one wrong code and `á` comes back as `é`).
 
 Do **not** write a `.vbs`, `.js`, `.wsf` or `.ps1` and run it with `cscript`,
 `wscript` or PowerShell, and do **not** type the document body with
@@ -103,9 +103,14 @@ office_reset()                       # only after Office was closed and reopened
 `office_exec` returns the value of the last expression, plus anything you
 `print()`. Everything in the recipes below works inside it unchanged.
 
-**Only if those tools are absent** — this skill also ships standalone, without
-the plugin — write Python in `execute_code` and import the module instead.
-Same functions, but the namespace does not survive between calls, so do the
+**In Hermes, if `office_exec` is not in your tools** and
+`tool_describe(names=["office_exec"])` does not know it either, the
+office-connector plugin is missing: say so to the user and stop. Do not fall
+back to `execute_code` (it has no `win32com`) or to `terminal`.
+
+**Other agents without the plugin** (not Hermes) — this skill also ships
+standalone — import the module in their own Python that has pywin32. Same
+functions, but the namespace does not survive between calls, so do the
 whole read → modify → verify in one snippet:
 
 ```python
@@ -318,9 +323,8 @@ because only Word has revisions.
 
 You are writing the script, so do the whole job in it: read, branch, loop, edit
 every match, verify, and `print()` only the summary. Intermediate values never
-enter your context, so a 200-row sweep costs the same as a one-liner. Inside
-`execute_code` you can also `from hermes_tools import read_file, web_search,
-terminal, ...` and combine them with COM in the same script.
+enter your context, so a 200-row sweep costs the same as a one-liner. In
+Hermes the whole script goes into one `office_exec` call.
 
 ```python
 # every heading in one pass, with proof — one tool call
@@ -456,8 +460,10 @@ f = doc.Content.Find                          # targeted replace
 f.Text, f.Replacement.Text = "old", "new"
 f.Execute(Replace=2)
 
-doc.Paragraphs(12).Range.InsertParagraphAfter()      # insert (see gotcha above)
-doc.Paragraphs(13).Range.Text = "A new paragraph."
+doc.Paragraphs(12).Range.InsertParagraphAfter()      # new empty paragraph 13
+r = doc.Paragraphs(13).Range
+r.MoveEnd(Unit=1, Count=-1)                           # 1 = wdCharacter: keep the paragraph mark out
+r.Text = "A new paragraph."                           # assigning the full Range would merge it (gotcha above)
 
 doc.Comments.Add(doc.Paragraphs(4).Range, "This needs clarifying.")
 
@@ -729,7 +735,7 @@ connection warm for the whole session, so the attach cost is paid once.
 - Never disable `TrackRevisions` or `DisplayAlerts` to make something succeed.
 
 `office_exec` (and the command line) refuse these calls outright. **Importing
-the module in `execute_code` cannot** — once you hold the COM object, Python
+the module in your own Python cannot** — once you hold the COM object, Python
 can call anything, so on that path these rules are enforced only by you
 following them. One more reason to stay on `office_exec`.
 
@@ -739,9 +745,10 @@ Only for agents that do not have the `office_exec` tool — another agent, or
 this skill installed standalone. Inside Hermes with the plugin, these answer
 with a `prefer` note pointing back to `office_exec`.
 
-Run with the interpreter that has pywin32:
-`%LOCALAPPDATA%\hermes\hermes-agent\venv\Scripts\python.exe ${HERMES_SKILL_DIR}/scripts/office.py`
-(shortened to `office.py` below).
+Run with a Python that has pywin32 (`python -c "import win32com.client"`
+succeeds): `python ${HERMES_SKILL_DIR}/scripts/office.py`, shortened to
+`office.py` below. If no such Python exists, say so and stop; do not install
+packages on your own.
 
 ```
 office.py status                                   # all apps at once
@@ -755,4 +762,4 @@ office.py reset                                    # after Office restarts
 ```
 
 The warm daemon starts itself and exits after 45 idle minutes. Never wrap the
-command in `subprocess.run` inside `execute_code` — import the module instead.
+command in `subprocess.run` inside your own Python — import the module instead.
