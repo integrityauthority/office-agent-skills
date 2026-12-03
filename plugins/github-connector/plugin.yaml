@@ -1,0 +1,41 @@
+manifest_version: 2
+name: github-connector
+version: 1.0.0
+description: >-
+  Let Hermes bulk-manage GitHub issues, project board cards and their GitHub
+  Projects fields for one organisation: search issues or read the board with
+  its own filter (pull requests, drafts and archived cards too), count and
+  sum by any field, change Status, Iteration, Actual and any other project
+  field, state, assignees and labels across everything a search finds, create
+  issues straight into a project, round-trip them through an Excel workbook,
+  or delete a whole project. Every write is a plan first, applied only by
+  plan id after the user approves it.
+author: Integritas Hatosag
+kind: standalone
+
+# HTTPS to the GitHub API, nothing platform-specific.
+platforms: [windows, macos, linux]
+
+provides_tools:
+  - github_projects
+  - github_tickets_list
+  - github_tickets_summary
+  - github_tickets_plan
+  - github_tickets_plan_new
+  - github_tickets_export
+  - github_tickets_plan_sheet
+  - github_project_plan_delete
+  - github_tickets_apply
+
+python_dependencies:
+  # Only the Excel round trip needs it; the rest is the standard library.
+  - openpyxl
+
+# The token: GITHUB_TOKEN or GH_TOKEN, otherwise the GitHub CLI's sign-in.
+# Project fields need the 'project' scope. The organisation and project can
+# be given on every call instead.
+optional_env:
+  - GITHUB_TOKEN
+  - GH_TOKEN
+  - GITHUB_TICKETS_ORG
+  - GITHUB_TICKETS_PROJECT

@@ -1,8 +1,15 @@
 # office-agent-skills
 
-Agent Skills for Microsoft Office and Microsoft 365, in the portable
+Agent Skills for office work — Microsoft Office and Microsoft 365, and the
+GitHub issues a team tracks its work in — in the portable
 [Agent Skills](https://agentskills.io/specification) format. Each one is a
 `SKILL.md` plus a thin Python layer the instructions tell the agent to import.
+
+The skills come in two groups that share nothing — no code, no
+configuration, no dependency — so either can be installed without the other:
+
+- **Office and Microsoft 365**: `office-live`, `m365-graph`, `file-reader`.
+- **GitHub**: `github-tickets`.
 
 They run wherever Agent Skills run — [Hermes Agent](https://hermes-agent.nousresearch.com),
 Claude Code, Cursor, Codex — and they are published through
@@ -11,14 +18,17 @@ them from a URL.
 
 | Skill | What it does | Needs |
 |---|---|---|
+| **Office and Microsoft 365** | | |
 | [`office-live`](.agents/skills/office-live) | Reads and edits the Word, Excel or PowerPoint document the user has **open**, over COM. Word edits land as tracked revisions. In classic Outlook it composes mail and organises meetings: colleagues' free/busy and leave, a common free time, a free meeting room by capacity, a Teams link and a formatted description — opened for the user to send. | Windows, Office, `pywin32` |
 | [`m365-graph`](.agents/skills/m365-graph) | Searches the signed-in user's own Outlook mail, OneDrive and SharePoint documents, Teams chats and calendar, through the Microsoft Graph REST API. Read-only by default. | `msal`, a work or school account |
 | [`file-reader`](.agents/skills/file-reader) | Reads files on disk in one call: PDF (scanned pages through Windows OCR, or an OCR server you configure), Outlook `.msg` and `.eml` e-mails with their attachments, Word, Excel, PowerPoint, HTML, text. Read-only. | `pypdfium2`, `olefile`; any OS |
+| **GitHub** | | |
+| [`github-tickets`](.agents/skills/github-tickets) | Bulk-manages one organisation's GitHub issues, project board cards and their GitHub Projects fields (Status, Iteration, any field): search or read the board, count and sum, change many at once, create into a project, round-trip through Excel, delete a project. Every write is a plan the user approves first. | a GitHub token; `openpyxl` for Excel; any OS |
 
 The first two are Windows-and-Microsoft specific, which is why they live here
 rather than upstream in any one agent's repository.
 
-They follow one rule between them: **read in the background, write in front
+The Office skills follow one rule between them: **read in the background, write in front
 of the user.** Reading documents — one or a folder of them, to answer,
 search, summarise or collect — is file-level work with `file-reader` (or
 `m365-graph` for the cloud) and opens nothing on screen. Producing a document
@@ -90,15 +100,19 @@ apb pull <playbook-guid> --apply      # writes .agents/skills/, scripts included
 
 ## As plugins, for every platform
 
-The same code is packaged as three plugins. Each plugin directory is one
-package that several platforms read at once, so the install is one command
-wherever you are:
+The same code is packaged as four plugins, in the same two groups (the
+Claude Code marketplace lists the group as each plugin's `category`). Each
+plugin directory is one package that several platforms read at once, so the
+install is one command wherever you are:
 
 | Plugin | What it gives the agent | Hermes tools |
 |---|---|---|
+| **Office and Microsoft 365** (`office`) | | |
 | `office-connector` | Work in the Word, Excel, PowerPoint and Outlook windows you have open, write new documents in front of you, and organise meetings in Outlook (free/busy, rooms, Teams) (Windows) | `office_status`, `office_exec`, `office_reset` |
 | `ms-graph-connector` | Read your own Microsoft 365: Outlook mail, OneDrive and SharePoint files, Teams chats, calendar | `m365_status`, `m365_login`, `m365_search`, `m365_get` |
 | `file-connector` | Read and search PDF and images (with OCR for scanned pages and pictures), .msg and .eml e-mails with attachments, Word, Excel and PowerPoint files and .zip archives from disk; tabulate a folder of letters or documents | `file_read`, `file_find`, `file_collect`, `file_unpack`, `file_attachments`, `file_render` |
+| **GitHub** (`github`) | | |
+| `github-connector` | Bulk-manage GitHub issues, board cards and their project fields: find, count and sum; plan a change, show it, apply it by plan id; Excel round trip | `github_projects`, `github_tickets_list`, `github_tickets_summary`, `github_tickets_plan`, `github_tickets_plan_new`, `github_tickets_export`, `github_tickets_plan_sheet`, `github_project_plan_delete`, `github_tickets_apply` |
 
 **Hermes Agent**: the tools appear in the tool catalogue.
 
@@ -247,6 +261,67 @@ Markdown output is the page title, the source URL and the readable text;
 `--json` prints one object per URL. The exit code is 0 when every URL was
 read and 1 when any failed, with the reason on stderr.
 
+## github-connector: GitHub issues and project fields
+
+The GitHub group. It shares no code with the Office plugins, needs no
+Windows and no Microsoft account, and is installed on its own:
+
+```bash
+hermes plugins install integrityauthority/office-agent-skills#plugins/github-connector
+/plugin install github-connector@office-agent-skills          # Claude Code
+```
+
+It works on one organisation's issues and the fields of one of its GitHub
+Projects: single select (Status, Priority), iteration, number, date and text,
+plus title, open/closed state, assignees and labels.
+
+- **Plan, then apply.** `github_tickets_plan`, `github_tickets_plan_new`,
+  `github_tickets_plan_sheet` and `github_project_plan_delete` change nothing;
+  they answer with the exact list of changes and a `plan_id`. Only
+  `github_tickets_apply` with that id carries the plan out — what was shown,
+  once. A plan expires after an hour.
+- **Two scopes.** `scope=issues` is GitHub's issue search (at most 1000
+  results). `scope=project` reads the project board itself with the board's
+  own filter (`status:Done no:Actual assignee:@me`): issues, pull requests
+  and draft cards, archived ones on request, with no limit.
+- **Narrow further.** A `where` filter works on project fields and on state,
+  type, repo, assignee, label, archived and title: equal, empty (`""`), not
+  empty (`*`), not (`!Done`), either (`Todo|Done`), and number comparisons
+  (`>3`). A bulk change without a search or filter is refused.
+- **Count and sum.** `github_tickets_summary` groups the found tickets by
+  any field or key and adds up number fields, with how many lack a value —
+  "how many Done cards have no Actual hours, per person".
+- **Excel round trip.** `github_tickets_export` writes a workbook with
+  drop-downs for the project's options and iterations, and a sheet for new
+  issues. `github_tickets_plan_sheet` compares three versions — the export,
+  the edited sheet, and GitHub now — so only cells the user changed count, a
+  cell someone else changed meanwhile is a reported conflict, and a workbook
+  can be applied twice without doing anything twice.
+- **No surprises in the data.** A label that does not exist is not created,
+  a user who cannot be assigned is left out, both with a warning. An issue
+  given a project field is added to the project first.
+
+The same module is a command line, with the same plan-first rule as a dry
+run until `--yes`:
+
+```
+python .agents/skills/github-tickets/scripts/github_tickets.py --org acme projects
+python .agents/skills/github-tickets/scripts/github_tickets.py --org acme --project 1 \
+    set -q "repo:acme/web is:open" -w Status=Done --close            # plan
+python .agents/skills/github-tickets/scripts/github_tickets.py --org acme --project 1 \
+    set -q "repo:acme/web is:open" -w Status=Done --close --yes      # apply
+python .agents/skills/github-tickets/scripts/github_tickets.py --org acme --project 1 \
+    summary -q "status:Done no:Actual" -g assignee                   # board scope
+python .agents/skills/github-tickets/scripts/github_tickets.py --org acme --project 1 \
+    export --scope project -q "status:Done no:Actual" -o actual.xlsx # fill in, then apply
+```
+
+It talks to the GitHub GraphQL and REST APIs with the standard library;
+`openpyxl` is needed only for the workbook. The token is `GITHUB_TOKEN` or
+`GH_TOKEN`, otherwise the GitHub CLI's sign-in. Issues need the `repo` scope,
+project fields the `project` scope (`gh auth refresh -s project`).
+`tests/test_github_tickets.py` covers it with a stand-in for GitHub.
+
 ## Developing a skill
 
 Edit the files in place and run the checker:
@@ -353,6 +428,9 @@ Windows' own OCR on the machine.
 | `ZIP_NAME_ENCODING` | file-reader | Code page of `.zip` member names stored without the UTF-8 flag (Windows Explorer and older archivers write the DOS code page). Default `auto`: UTF-8 when the bytes are valid UTF-8, otherwise whichever of `cp852`, `cp1250` and `cp437` reads as letters. Set one code page, such as `cp852`, to use only that one. |
 | `MSGRAPH_CLIENT_ID`, `MSGRAPH_TENANT_ID` | m365-graph | Your own Entra ID application and tenant; see below. |
 | `OFFICE_CONNECTOR_DIRECT_TOOLS` | office-connector (Hermes) | Tools kept in the model's tool list when Hermes's tool search hides the rest. Default `office_status,office_exec` (about 700 tokens); a comma-separated list replaces it, `off` keeps none. A tool named in `tools.tool_search.defer` stays deferred. |
+| `GITHUB_TOKEN`, `GH_TOKEN` | github-tickets | The GitHub token. Unset, the GitHub CLI's sign-in is used. |
+| `GITHUB_TICKETS_ORG` | github-tickets | The organisation, when a call does not name one. There is no default. |
+| `GITHUB_TICKETS_PROJECT` | github-tickets | The project number, when a call does not name one. Unset, the organisation's only open project. |
 
 The OCR order is the same in both skills, cheapest and most private first:
 
