@@ -17,8 +17,11 @@ Windows only. COM is the mechanism, so there is nothing to fall back to
 elsewhere; the manifest says so and Hermes will not load this on another
 platform.
 """
+import logging
 from pathlib import Path
 import sys
+
+logger = logging.getLogger(__name__)
 
 # The skill lives in skills/office-live/ (the Agent Skills layout every platform reads);
 # tools/sync_plugins.py copies it there from .agents/skills/office-live/.
@@ -65,6 +68,40 @@ class _FunctionSchemas:
         return self._ctx.register_tool(name, toolset, schema, handler, *args, **kwargs)
 
 
+def _load_toolcalls():
+    """toolcalls.py sits next to this file; Hermes imports a plugin as a package
+    under its own name, so import it by path rather than relatively."""
+    import importlib.util
+    name = "office_connector_toolcalls"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / "toolcalls.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+toolcalls = _load_toolcalls()
+
+
+def _install_call_repairs(ctx):
+    """Tool-call repair and direct Office tools (toolcalls.py). Each part is
+    optional: a Hermes without the internals it wraps keeps working as before."""
+    repaired = toolcalls.install_argument_repair()
+    ctx.register_hook("pre_tool_call", toolcalls.on_pre_tool_call)
+    names = toolcalls.direct_tool_names()
+    direct = toolcalls.install_direct_tools(names)
+    register_section = getattr(ctx, "register_system_prompt_section", None)
+    if register_section is not None:
+        try:
+            register_section("office-connector.calls", toolcalls.guide(names if direct else ()))
+        except Exception:
+            logger.debug("office-connector: system prompt section not registered", exc_info=True)
+    logger.info("office-connector: argument repair %s, direct tools %s",
+                "on" if repaired else "hook only", ", ".join(sorted(names)) if direct else "none")
+
+
 def register(ctx):
     ctx = _FunctionSchemas(ctx)
     # The scripts directory has to be importable before the module that lives
@@ -72,6 +109,8 @@ def register(ctx):
     if str(_SCRIPTS) not in sys.path:
         sys.path.insert(0, str(_SCRIPTS))
     import office_kernel
+
+    _install_call_repairs(ctx)
 
     # One STA thread owns every COM object for the life of the session. Started
     # here rather than lazily so the first tool call is as fast as the rest.
@@ -86,7 +125,10 @@ def register(ctx):
         return office_kernel.office_status()
 
     def _exec(args=None, **_):
-        return office_kernel.office_exec((args or {}).get("code", ""))
+        code, repaired = toolcalls.normalize_exec_args(args or {})
+        if repaired:
+            logger.warning("office-connector: office_exec arguments repaired (%s)", ", ".join(repaired))
+        return office_kernel.office_exec(code)
 
     def _reset(args=None, **_):
         return office_kernel.office_reset()
