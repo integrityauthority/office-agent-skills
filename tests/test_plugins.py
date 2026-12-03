@@ -73,7 +73,20 @@ def test_ms_graph_connector_registers():
     assert set(ctx.tools) == {"m365_status", "m365_login", "m365_search", "m365_get"}
 
 
-@pytest.mark.parametrize("plugin", ["file-connector", "ms-graph-connector"])
+def test_github_connector_registers_without_a_token(monkeypatch):
+    """Registering needs no token; a call without one answers with an error, not a crash."""
+    for name in ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TICKETS_ORG"):
+        monkeypatch.delenv(name, raising=False)
+    ctx = load("github-connector")
+    assert set(ctx.tools) == {"github_projects", "github_tickets_list", "github_tickets_summary",
+                              "github_tickets_plan", "github_tickets_plan_new", "github_tickets_export",
+                              "github_tickets_plan_sheet", "github_project_plan_delete", "github_tickets_apply"}
+    assert ctx.skills == ["github-tickets"]
+    answer = json.loads(ctx.tools["github_tickets_apply"]({"plan_id": "nope"}, task_id="t"))
+    assert answer["ok"] is False and "No plan" in answer["error"]
+
+
+@pytest.mark.parametrize("plugin", ["file-connector", "ms-graph-connector", "github-connector"])
 def test_first_sentences_fit_the_catalogue(plugin):
     for name, description in load(plugin).descriptions.items():
         assert len(first_sentence(description)) <= CATALOGUE_LIMIT, name
@@ -93,7 +106,8 @@ def test_office_connector_descriptions_statically():
         assert len(first_sentence(text)) <= CATALOGUE_LIMIT
 
 
-@pytest.mark.parametrize("plugin", ["file-connector", "ms-graph-connector", "office-connector"])
+@pytest.mark.parametrize("plugin", ["file-connector", "ms-graph-connector", "office-connector",
+                                    "github-connector"])
 def test_register_wraps_the_context_for_function_schemas(plugin):
     """office-connector cannot be registered here, so every plugin is also
     checked in its source: register() starts by wrapping ctx."""
@@ -116,7 +130,8 @@ def test_function_schema_wrapper():
     assert ctx.skills == []                       # attributes pass through to the real context
 
 
-@pytest.mark.parametrize("plugin", ["file-connector", "ms-graph-connector", "office-connector"])
+@pytest.mark.parametrize("plugin", ["file-connector", "ms-graph-connector", "office-connector",
+                                    "github-connector"])
 def test_manifest_lists_the_registered_tools(plugin):
     manifest = (PLUGINS / plugin / "plugin.yaml").read_text(encoding="utf-8")
     listed = set(re.findall(r"^  - (\w+)$", manifest.split("provides_tools:")[1].split("\n\n")[0], re.M))

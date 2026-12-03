@@ -44,7 +44,8 @@ AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.js
 MARKETPLACE = {
     "name": "office-agent-skills",
     "description": "Agent skills for office work: read PDF, e-mail and Office files, work live in "
-                   "Word, Excel, PowerPoint and Outlook, search your own Microsoft 365.",
+                   "Word, Excel, PowerPoint and Outlook, search your own Microsoft 365, and "
+                   "bulk-manage GitHub issues and project fields.",
 }
 
 # plugin directory -> the skill it carries, and discovery keywords.
@@ -52,6 +53,17 @@ PLUGINS = {
     "office-connector": ("office-live", ["office", "word", "excel", "powerpoint", "outlook", "windows", "com"]),
     "ms-graph-connector": ("m365-graph", ["microsoft-365", "graph", "onedrive", "sharepoint", "outlook", "teams"]),
     "file-connector": ("file-reader", ["pdf", "ocr", "msg", "eml", "email", "docx", "xlsx", "search"]),
+    "github-connector": ("github-tickets", ["github", "issues", "projects", "tickets", "bulk", "excel"]),
+}
+
+# The groups the plugins fall into. Each group stands on its own: no shared
+# code, no shared configuration, installed separately. The marketplace carries
+# the group as each entry's category, and the README is laid out by group.
+CATEGORIES = {
+    "office-connector": "office",
+    "ms-graph-connector": "office",
+    "file-connector": "office",
+    "github-connector": "github",
 }
 
 # What travels from a skill directory. Anything else stays there.
@@ -161,7 +173,8 @@ def marketplace() -> str:
     entries = []
     for plugin in PLUGINS:
         meta = read_manifest(plugin)
-        entries.append({"name": meta["name"], "source": f"./plugins/{plugin}", "description": meta["description"]})
+        entries.append({"name": meta["name"], "source": f"./plugins/{plugin}", "description": meta["description"],
+                        "category": CATEGORIES[plugin]})
     data = {"name": MARKETPLACE["name"], "description": MARKETPLACE["description"],
             "owner": {"name": AUTHOR["name"]}, "plugins": entries}
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
