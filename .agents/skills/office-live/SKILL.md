@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.1"
+  version: "2.7.2"
   author: Integritás Hatóság
 ---
 
@@ -67,11 +67,18 @@ persistent namespace and the plugin's guard. `execute_code` also has no
 without the plugin — see the last section — and when it detects Hermes it
 tells you to come back here.)
 
+Through `tool_call`, `calls` is an array of objects and `arguments` an object:
+`{"calls": [{"name": "office_exec", "arguments": {"code": "..."}}]}`. Do not
+send either as a string with JSON in it. The extra layer of escaping is where
+calls break: a stray `}` or a `\xe9` makes the whole call invalid.
+
 ## Text encoding
 
 Accented letters and every other non-ASCII character must be an ordinary Python
 string inside `office_exec`. COM receives that string as Unicode, so `á`,
-`ő` and an en dash arrive in Word unchanged.
+`ő` and an en dash arrive in Word unchanged. Write them as they are. Do not
+spell them as `\xe9` or `\u00e9`: JSON has no `\x`, and re-typing a text in
+escaped form garbles words (one wrong code and `á` comes back as `é`).
 
 Do **not** write a `.vbs`, `.js`, `.wsf` or `.ps1` and run it with `cscript`,
 `wscript` or PowerShell, and do **not** type the document body with

@@ -1,6 +1,6 @@
 manifest_version: 2
 name: office-connector
-version: 1.6.1
+version: 1.7.1
 description: >-
   Let Hermes work in Word, Excel, PowerPoint and classic Outlook. Drives the
   documents you have open, and writes a new report or letter in a window it
@@ -21,6 +21,12 @@ provides_tools:
   - office_status
   - office_exec
   - office_reset
+
+# toolcalls.py: repairs the broken JSON small models send (for every tool, and
+# for the tool_call bridge), and keeps office_status and office_exec in the
+# tool list when tool search hides the rest.
+provides_hooks:
+  - pre_tool_call
 
 # pywin32 ships inside the Hermes virtual environment already, so on a normal
 # installation this resolves to a no-op. It is declared because the plugin is
