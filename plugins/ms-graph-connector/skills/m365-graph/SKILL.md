@@ -4,7 +4,7 @@ description: Search and read the organisation's Microsoft 365 content — Outloo
 license: MIT
 compatibility: Windows (the token cache uses DPAPI); Python with msal and requests; a Microsoft 365 work or school account. OCR settings are in the repository README.
 metadata:
-  version: "3.0.1"
+  version: "3.0.2"
   author: Integritás Hatóság
 ---
 
@@ -35,6 +35,35 @@ again with `ocr="cloud"` (`cloud-vision`). Do not open the SharePoint link
 in the browser, and do not call `/preview`: the browser viewer does not expose the text layer, and
 `/preview` returns 403.
 
+## In Hermes: four read-only tools
+
+| Task | Tool |
+|---|---|
+| Sign-in check — always first | `m365_status()` |
+| Sign in (opens a browser; the user must be present) | `m365_login()` — only when `m365_status` says not signed in |
+| Search mail, OneDrive/SharePoint files, Teams chats, calendar | `m365_search(query="…", types="message,driveItem", top=15)` |
+| A folder, a file's text, any Graph GET path | `m365_get(path="/me/…", params={…}, ocr="auto")` |
+
+- They may sit in the tool-search catalogue: call them anyway, or
+  `tool_describe(names=["m365_search"])` once. If `tool_describe` does not
+  know them either, the ms-graph-connector plugin is missing: say so and
+  stop.
+- In Hermes do not run `mg` / `microsoft_graph.py` through `terminal` or
+  `execute_code`. The `mg` and `graph()` examples below are for agents
+  without the plugin; the same Graph paths work in `m365_get`.
+- There is **no write tool** here. A new mail, a reply, a forward or a
+  meeting invitation is the office-live skill's job (`office_exec`): it
+  composes the item in classic Outlook and opens it for the user, who
+  presses Send. Only if `office_exec` is not available either, or for any
+  other write (a file on OneDrive or SharePoint, a Teams message, sending
+  without the user), tell the user this Hermes cannot do it, and stop.
+- At most 3 `m365_search` calls with different wordings for one question.
+  If they find nothing, report that and ask for other keywords; do not keep
+  rephrasing. Do not page through whole folders or mailboxes: open only the
+  folder or file the question is about.
+
+## Without the Hermes plugin (other agents only)
+
 Searches and reads Microsoft 365 through one file:
 `${HERMES_SKILL_DIR}/scripts/microsoft_graph.py`. The user signs in once in a
 browser window; after that every call is silent until the token is revoked.
@@ -43,9 +72,9 @@ browser window; after that every call is silent until the token is revoked.
 already see. There is no service account and no tenant-wide access — if they
 cannot open a site, neither can you.
 
-Runs on the interpreter Hermes already uses; `msal`, `requests`, `python-docx`,
-`openpyxl`, `pypdfium2`, `pdfplumber`, `pdfminer.six` and, on Windows,
-`pywinrt` for Windows OCR are installed there. python-docx reads a
+Needs a Python with `msal`, `requests`, `python-docx`, `openpyxl`,
+`pypdfium2`, `pdfplumber`, `pdfminer.six` and, on Windows, `pywinrt` for
+Windows OCR. python-docx reads a
 `.docx`, openpyxl reads a `.xlsx`. pypdfium2 reads a PDF text layer and
 renders a scanned page, pdfplumber adds any table, both locally. (PyMuPDF
 is not used: it is AGPL-3.0.) The OCR settings are the same environment
@@ -55,9 +84,10 @@ own server; `OCR_CLOUD_URL`, `OCR_CLOUD_MODEL` and `OCR_CLOUD_API_KEY` (or
 `OCR_CLOUD_API_KEY_ENV`) for the cloud model, used only with `ocr="cloud"`.
 The Graph token is not sent with the file or the image.
 
-Shorthand below: `mg` = `%LOCALAPPDATA%\hermes\hermes-agent\venv\Scripts\python.exe ${HERMES_SKILL_DIR}/scripts/microsoft_graph.py`
+Shorthand below: `mg` = `python ${HERMES_SKILL_DIR}/scripts/microsoft_graph.py`,
+run with that Python. If it lacks `msal`, say so and stop.
 
-## Preflight — always first
+## Preflight — always first (`m365_status` in Hermes)
 
 ```
 mg status
@@ -179,7 +209,7 @@ mg get /me/messages --param '$select=subject,receivedDateTime' --all
 documentation when you need something not listed here — the whole read surface
 of Graph v1.0 is available this way.
 
-### From `execute_code` (preferred for multi-step work)
+### From Python, multi-step (agents without the plugin)
 
 One tool call does search → read → cross-reference, instead of three:
 
@@ -201,6 +231,10 @@ API. No wrapper layer to learn: paths and query parameters are exactly what the
 Graph documentation says.
 
 ## Writing — closed by default
+
+**In Hermes there is no write tool**: mail and meetings go through
+office-live, as above; for anything else say so and stop. The rest of this
+section is for agents without the plugin.
 
 `graph()` **refuses every non-GET call** unless the caller names a write area
 and the path belongs to it. The gate is in the code, not in this document, so

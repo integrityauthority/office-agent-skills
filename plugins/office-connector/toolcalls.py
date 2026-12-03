@@ -5,10 +5,10 @@ Hermes with tool search on hides every plugin and MCP tool behind three bridge
 tools, and the model has to write
 ``tool_call({"calls": [{"name": ..., "arguments": {...}}]})``. Small local
 models often send ``calls`` (or one entry's ``arguments``) as a JSON *string*
-and get that inner JSON wrong; Hermes then refuses the whole call. Seen live:
+and get that inner JSON wrong; Hermes then refuses the whole call. Typical mistakes:
 
 * one closing brace too many: ``..."}}}]``;
-* Python escapes inside JSON: ``Csin\\xe9ltem``, ``\\'``;
+* Python escapes inside JSON: ``caf\\xe9``, ``\\'``;
 * a raw newline or tab inside a string;
 * ``code`` with ``\\n`` written out instead of line breaks.
 
@@ -403,7 +403,7 @@ def guide(names: Iterable[str]) -> str:
         + "Through tool_call, `calls` is an array of objects and each `arguments` an "
         "object, never a string with JSON in it: "
         '{"calls": [{"name": "<tool>", "arguments": {"<param>": "..."}}]}. '
-        "Write accented letters (á, é, ő, ű) as they are, never as \\x or \\u escapes, "
+        "Write accented letters (é, ü, ñ) as they are, never as \\x or \\u escapes, "
         "and do not re-type a text in escaped form. office_exec code is one string "
         "with real line breaks."
     )

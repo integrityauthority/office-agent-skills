@@ -1,6 +1,6 @@
 """office-connector toolcalls.py: repairs of what small models send, and the
 wrappers around Hermes's argument reader and tool-search split. The broken
-calls are real ones from a Hermes session (names and address changed)."""
+calls have the shape of real ones seen from a local model."""
 import importlib.util
 import json
 import sys
@@ -14,21 +14,21 @@ _spec = importlib.util.spec_from_file_location("toolcalls_under_test", PLUGIN / 
 tc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tc)
 
-CODE = ("st = status()\\nprint(st.get('outlook'))\\ntry:\\n    print(resolve('Minta Anna'))\\n"
+CODE = ("st = status()\\nprint(st.get('outlook'))\\ntry:\\n    print(resolve('Jane Doe'))\\n"
         "except Exception as e:\\n    print('resolve error:', e)")
-# One closing brace too many, twice in a row in one session.
+# One closing brace too many.
 STRAY_BRACE = '[{"name": "office_exec", "arguments": {"code": "' + CODE + '"}}}]'
-# Python \x escapes in JSON: "Csin\xe9ltem" was meant as "Csináltam".
-PY_ESCAPES = ('[{"arguments": {"code": "html = (\'<p>Kedves Anna,</p>\'\\n'
-              '        \'<p>A harmat f\\xe9nyt fog \\u2014 r\\xe9gi \\xe1lom.</p>\')\\n'
-              'm = new_mail(to=\'minta.anna@example.org\', subject=\'Reggel\', html=html)\\nm"},'
+# Python \x escapes in JSON, which has none.
+PY_ESCAPES = ('[{"arguments": {"code": "html = (\'<p>Dear Jane,</p>\'\\n'
+              '        \'<p>Caf\\xe9 cr\\xe8me \\u2014 d\\xe9j\\xe0 vu.</p>\')\\n'
+              'm = new_mail(to=\'jane@example.org\', subject=\'Morning\', html=html)\\nm"},'
               ' "name": "office_exec"}]')
 
 
-# ------------------------------------------------------------ the real ones ---
+# --------------------------------------------------------- typical failures ---
 
 @pytest.mark.parametrize("text", [STRAY_BRACE, PY_ESCAPES])
-def test_real_failures_are_broken_and_repaired(text):
+def test_broken_calls_are_repaired(text):
     with pytest.raises(ValueError):
         json.loads(text)
     fixed = tc.repair_tool_call_args({"calls": text})
@@ -39,7 +39,7 @@ def test_real_failures_are_broken_and_repaired(text):
 
 def test_python_escapes_become_the_letters():
     code = tc.repair_tool_call_args({"calls": PY_ESCAPES})["calls"][0]["arguments"]["code"]
-    assert "fényt" in code and "régi álom" in code and "\u2014" in code
+    assert "Café crème" in code and "déjà vu" in code and "\u2014" in code
     assert "\\x" not in code
 
 
