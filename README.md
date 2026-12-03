@@ -352,6 +352,7 @@ Windows' own OCR on the machine.
 | `OCR_CLOUD_API_KEY_ENV` | file-reader, m365-graph | Instead of the key: the name of the variable that already holds it, so a secret your agent has anyway is not copied. |
 | `ZIP_NAME_ENCODING` | file-reader | Code page of `.zip` member names stored without the UTF-8 flag (Windows Explorer and older archivers write the DOS code page). Default `auto`: UTF-8 when the bytes are valid UTF-8, otherwise whichever of `cp852`, `cp1250` and `cp437` reads as letters. Set one code page, such as `cp852`, to use only that one. |
 | `MSGRAPH_CLIENT_ID`, `MSGRAPH_TENANT_ID` | m365-graph | Your own Entra ID application and tenant; see below. |
+| `OFFICE_CONNECTOR_DIRECT_TOOLS` | office-connector (Hermes) | Tools kept in the model's tool list when Hermes's tool search hides the rest. Default `office_status,office_exec` (about 700 tokens); a comma-separated list replaces it, `off` keeps none. A tool named in `tools.tool_search.defer` stays deferred. |
 
 The OCR order is the same in both skills, cheapest and most private first:
 
