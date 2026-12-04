@@ -427,5 +427,6 @@ def guide(names: Iterable[str]) -> str:
         '{"calls": [{"name": "<tool>", "arguments": {"<param>": "..."}}]}. '
         "Write accented letters (é, ü, ñ) as they are, never as \\x or \\u escapes, "
         "and do not re-type a text in escaped form. office_exec code is one string "
-        "with real line breaks."
+        "with real line breaks; its helpers need no import, and new_doc(host) and "
+        "attach(host) return a pair: app, doc = new_doc(\"word\")."
     )

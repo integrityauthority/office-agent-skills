@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.6"
+  version: "2.7.7"
   author: Integritás Hatóság
 ---
 
@@ -200,7 +200,7 @@ add("First paragraph.")
 `TypeText` belongs to `app.Selection`, not to a range: `doc.Content.TypeText`
 raises AttributeError, and `doc.Selection` does not exist.
 
-`visible=False` hides the *document*, never the application — the user's other windows stay put. `save_as` refuses an existing target (Excel would answer with a modal dialog, which over COM is a hang).
+`visible=False` hides the *document*, never the application — the user's other windows stay put. `save_as` refuses an existing target (Excel would answer with a modal dialog, which over COM is a hang), except the path the document already has: after an edit, `save_as(doc, doc.FullName)` or `doc.Save()` saves it in place.
 
 `openpyxl` is available here too, for reading or writing a closed workbook
 without opening Excel at all. Prefer it when the file does not need to be

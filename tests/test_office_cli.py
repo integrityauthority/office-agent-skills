@@ -24,3 +24,43 @@ def test_emit_writes_central_european_text_through_a_cp1252_pipe(monkeypatch):
     pipe.flush()
     assert ended.value.code == 0
     assert json.loads(raw.getvalue().decode("utf-8")) == {"ok": True, "data": {"document": name}}
+
+
+class _FakeDoc:
+    """A Word document the skill created and already saved once."""
+
+    def __init__(self, full_name):
+        self.FullName = full_name
+        self.Name = Path(full_name).name
+        self.saved_in_place = 0
+        self.saved_as = []
+
+    def Save(self):
+        self.saved_in_place += 1
+
+    def SaveAs(self, path):
+        self.saved_as.append(path)
+        self.FullName = path
+
+
+def test_save_as_to_the_path_it_already_has_saves_in_place(tmp_path, monkeypatch):
+    # A model edited the report it had made and asked for the same path again.
+    target = tmp_path / "riport.docx"
+    target.write_bytes(b"")
+    doc = _FakeDoc(str(target))
+    monkeypatch.setattr(office, "_OWNED", {office._doc_key(doc)})
+    monkeypatch.setattr(office, "doc_kind", lambda d: "word")
+    assert office.save_as(doc, str(target)) == str(target)
+    assert doc.saved_in_place == 1 and doc.saved_as == []
+
+
+def test_save_as_still_refuses_another_existing_file(tmp_path, monkeypatch):
+    other = tmp_path / "masik.docx"
+    other.write_bytes(b"")
+    doc = _FakeDoc(str(tmp_path / "riport.docx"))
+    monkeypatch.setattr(office, "_OWNED", {office._doc_key(doc)})
+    monkeypatch.setattr(office, "doc_kind", lambda d: "word")
+    with pytest.raises(office.OfficeError) as refused:
+        office.save_as(doc, str(other))
+    assert "doc.Save()" in refused.value.hint
+    assert doc.saved_in_place == 0 and doc.saved_as == []

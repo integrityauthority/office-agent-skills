@@ -518,10 +518,19 @@ def save_as(doc, path):
             "SaveAs on the user's own document can silently overwrite another "
             "file. Save in place instead, or ask the user.")
     path = os.path.abspath(path)
+    if os.path.exists(path) and _doc_key(doc) == path.lower():
+        # Our own document, already saved at this path: saving it again in
+        # place is no overwrite of anything else. A model edits a report it
+        # made and then asks for the same path; refusing that sent it looking
+        # through the source for a minute.
+        _unhide_before_save(doc)
+        doc.Save()
+        return doc.FullName
     if os.path.exists(path):
         raise OfficeError(
             f"save_as refused: {path} already exists",
-            "pick a new file name, or ask the user before replacing anything")
+            "pick a new file name, or ask the user before replacing anything. "
+            "To save a document again where it already is, call doc.Save().")
     _unhide_before_save(doc)
     old = _doc_key(doc)
     doc.SaveAs(path)
@@ -1567,6 +1576,57 @@ def _seed(ns):
                "mark_ai": ai_mark.mark})
     import outlook
     ns.update({name: getattr(outlook, name) for name in OUTLOOK_HELPERS})
+    # The helpers need no import, but models write one anyway, under the
+    # plugin's name: `from office_connector import new_doc` failed twice in a
+    # row in one chat. Each such name now imports this module.
+    for alias in IMPORT_ALIASES:
+        sys.modules.setdefault(alias, sys.modules[__name__])
+
+
+IMPORT_ALIASES = ("office_connector", "office_live", "office_helpers")
+
+# Helpers a model guesses by analogy with new_mail. Each is new_doc(<host>).
+_GUESSED_NEW = {"new_excel": "excel", "new_workbook": "excel", "new_word": "word",
+                "new_document": "word", "new_ppt": "ppt", "new_powerpoint": "ppt",
+                "new_presentation": "ppt"}
+
+
+def exec_hint(e, ns=None):
+    """A next step for the plain Python errors a snippet runs into.
+
+    The kernel answered these with an empty hint, and the model retried the
+    same mistake: a local model spent five calls on an import that does not
+    exist, a tuple taken for a document and a helper named new_excel."""
+    import difflib
+
+    text = str(e)
+    if isinstance(e, ModuleNotFoundError):
+        return ("nothing to import: attach, new_doc, open_doc, save_as, new_mail, "
+                "add_recipients and the other helpers are already defined in "
+                "office_exec. Drop the import line.")
+    if isinstance(e, NameError):
+        name = getattr(e, "name", None) or (text.split("'")[1] if "'" in text else "")
+        if name in _GUESSED_NEW:
+            host = _GUESSED_NEW[name]
+            return (f"there is no {name}(); a new {host} document is "
+                    f"app, doc = new_doc({host!r}).")
+        known = sorted(k for k in (ns or {}) if not k.startswith("_"))
+        close = difflib.get_close_matches(name, known, n=3, cutoff=0.6)
+        if close:
+            return f"{name} is not defined here. Did you mean {', '.join(close)}?"
+        return (f"{name} is not defined here. A variable from an earlier call "
+                "exists only if that call succeeded; the helpers are attach, "
+                "new_doc, open_doc, save_as, close_doc, new_mail, reply, forward, "
+                "add_recipients, find_mail.")
+    if isinstance(e, AttributeError) and text.startswith("'tuple' object"):
+        return ("new_doc(), open_doc() and attach() return a pair: "
+                "app, doc = new_doc('word'), then use doc.")
+    if "requested member of the collection does not exist" in text:
+        return ("an index past the end of a collection: Office counts from 1 "
+                "and only what exists (check .Count first). In a new Word "
+                "document add text with doc.Content.InsertAfter(text) and "
+                "doc.Content.InsertParagraphAfter() instead of Paragraphs(n).")
+    return ""
 
 
 # The Outlook helpers live in outlook.py. They are already in the office_exec
@@ -1589,7 +1649,7 @@ def __getattr__(name):
 
 
 def _describe_exception(e):
-    hint = e.hint if isinstance(e, OfficeError) else ""
+    hint = e.hint if isinstance(e, OfficeError) else exec_hint(e)
     if getattr(e, "hresult", None) == _CALL_REJECTED:
         hint = ("Office rejected the call — usually a modal dialog is open; "
                 "ask the user to dismiss it, do not retry blindly")

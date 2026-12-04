@@ -127,6 +127,11 @@ def _execute(code) -> dict:
         hint = ""
         if isinstance(e, _office_mod.OfficeError):
             hint = e.hint
+        else:
+            try:
+                hint = _office_mod.exec_hint(e, _NS)
+            except Exception:
+                hint = ""
         code_attr = getattr(e, "hresult", None)
         if code_attr == -2147418111:
             hint = ("Office rejected the call — usually a modal dialog is "
