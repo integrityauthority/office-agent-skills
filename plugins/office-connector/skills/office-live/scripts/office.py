@@ -1574,7 +1574,7 @@ def _seed(ns):
 # happened, twice in a row) should get the function, not an ImportError.
 OUTLOOK_HELPERS = (
     "find_mail", "get_mail", "open_item", "current_mail", "summary",
-    "new_mail", "reply", "forward", "add_attachment", "folder",
+    "new_mail", "reply", "forward", "add_attachment", "add_recipients", "folder",
     "calendar", "new_appointment", "resolve", "find_contact",
     "new_contact", "outlook_status", "readback",
     "free_busy", "find_meeting_times", "find_rooms", "working_hours",

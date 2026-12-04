@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.5"
+  version: "2.7.6"
   author: Integritás Hatóság
 ---
 
@@ -550,10 +550,14 @@ new_mail(to=["john.smith@example.org"], subject="Missing documents",
          html="<p>Dear Mr Smith,</p><p>The <b>15-day</b> deadline ...</p>"
               "<ul><li>first</li><li>second</li></ul>",
          attachments=[r"C:\...\request.pdf"])
+#   new_mail also takes cc= and bcc= (a name, an address, or a list)
 reply(entry_id, body="Thanks, I will take a look.")      # reply-all on the thread; text ABOVE the quote
 reply(entry_id, html="...", reply_all=False)             # the sender alone, only when asked
-forward(entry_id, to="x@example.org", body="FYI.")
+forward(entry_id, to="x@example.org", cc="Jane Doe", body="FYI.")
 add_attachment(item, r"C:\...\annex.docx")
+add_recipients(cc="Jane Doe")          # "put Jane on CC" AFTER the draft opened: the mail open
+                                       # on screen; add_recipients(m, to=, cc=, bcc=) for one you hold.
+                                       # Keeps the others, resolves, returns the readback
 readback(item)                                   # what it really contains
 
 # calendar — read freely, compose meetings for the user to send
