@@ -23,11 +23,16 @@ PY_ESCAPES = ('[{"arguments": {"code": "html = (\'<p>Dear Jane,</p>\'\\n'
               '        \'<p>Caf\\xe9 cr\\xe8me \\u2014 d\\xe9j\\xe0 vu.</p>\')\\n'
               'm = new_mail(to=\'jane@example.org\', subject=\'Morning\', html=html)\\nm"},'
               ' "name": "office_exec"}]')
+# `arguments` left open, so the tool's name lands inside it (the most common
+# failure in a long Office session: seven times out of seven).
+NAME_INSIDE = ('[{"arguments": {"code": "item = new_mail(to=\'jane@example.org\',\\n'
+               '    subject=\'Szabálytalanságok – riport\', html=body, attachments=(docx, xlsx))\\n'
+               'print({\'count\': len(item.Attachments)})", "name": "office_exec"}]')
 
 
 # --------------------------------------------------------- typical failures ---
 
-@pytest.mark.parametrize("text", [STRAY_BRACE, PY_ESCAPES])
+@pytest.mark.parametrize("text", [STRAY_BRACE, PY_ESCAPES, NAME_INSIDE])
 def test_broken_calls_are_repaired(text):
     with pytest.raises(ValueError):
         json.loads(text)
@@ -81,6 +86,17 @@ def test_broken_or_double_encoded_arguments_in_a_real_list():
     twice = json.dumps(json.dumps({"query": "budget"}))[:-1]  # a string holding JSON, cut short
     fixed = tc.repair_tool_call_args({"calls": [{"name": "x", "arguments": twice}]})
     assert fixed["calls"][0]["arguments"] == {"query": "budget"}
+
+
+def test_name_inside_arguments_is_hoisted():
+    (entry,) = tc.repair_tool_call_args({"calls": NAME_INSIDE})["calls"]
+    assert set(entry["arguments"]) == {"code"}
+    assert "Szabálytalanságok – riport" in entry["arguments"]["code"]
+    # a call that already has a name keeps its own `name` parameter
+    fixed = tc.repair_tool_call_args({"calls": '[{"name": "x", "arguments": {"name": "Jane"}}}]'})
+    assert fixed["calls"] == [{"name": "x", "arguments": {"name": "Jane"}}]
+    # a name that is no tool name is not taken
+    assert tc.repair_tool_call_args({"calls": '[{"arguments": {"name": "Jane Doe"}'}) is None
 
 
 def test_unreadable_is_left_alone():

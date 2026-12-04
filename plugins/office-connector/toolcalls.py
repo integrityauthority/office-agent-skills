@@ -160,6 +160,27 @@ def read_arguments_text(text: Any) -> Optional[dict]:
 
 # ------------------------------------------------------- tool_call bridge ---
 
+_TOOL_NAME = re.compile(r"[A-Za-z_][\w.:-]{0,127}")
+
+
+def _hoist_name(entry: Any) -> Any:
+    """``{"arguments": {..., "name": "tool"}}`` -> ``{"name": "tool", "arguments": {...}}``.
+
+    A model that leaves ``arguments`` open writes the tool's name inside it,
+    and the bracket repair then closes it after the name. An entry without a
+    name of its own cannot run, so a tool-like name there is the only reading."""
+    if not isinstance(entry, dict) or str(entry.get("name") or "").strip():
+        return entry
+    arguments = entry.get("arguments")
+    if not isinstance(arguments, dict):
+        return entry
+    name = arguments.get("name")
+    if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name.strip()):
+        return entry
+    rest = {k: v for k, v in arguments.items() if k != "name"}
+    return {**entry, "name": name.strip(), "arguments": rest}
+
+
 def _entries(value: Any) -> Optional[list]:
     if isinstance(value, dict):
         if "calls" in value and len(value) == 1:
@@ -168,6 +189,7 @@ def _entries(value: Any) -> Optional[list]:
             value = [value]
     if not isinstance(value, list) or not value:
         return None
+    value = [_hoist_name(e) for e in value]
     if not all(isinstance(e, dict) and str(e.get("name") or "").strip() for e in value):
         return None
     return value
