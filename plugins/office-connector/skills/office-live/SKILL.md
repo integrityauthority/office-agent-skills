@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.3"
+  version: "2.7.4"
   author: Integritás Hatóság
 ---
 
@@ -36,26 +36,24 @@ there, so there is nothing to set up.
 When the deployment sets `OFFICE_LIVE_MARK_AI=on` (`office_status` reports it
 under `ai_marking`), every piece of text an `office_exec` call adds is marked
 so the user can see what to review: a thick underline in `#0F9ED5` (or
-`OFFICE_LIVE_MARK_COLOR`) in Word and PowerPoint, a text highlight in the
-nearest light highlight colour in Outlook drafts and meetings (Outlook's dark
-editor draws every underline twice), and a double underline in Excel, which
-has no thick or coloured underline. The rest of the formatting stays as you
-set it. A new document you write from scratch is marked in full.
+`OFFICE_LIVE_MARK_COLOR`) in Word, PowerPoint and Outlook drafts and
+meetings, and a double underline in Excel, which has no thick or coloured
+underline. The rest of the formatting stays as you set it. A new document you
+write from scratch is marked in full.
 
 You do not apply it. The tool does, after each call, in every document you
 reached through `attach`, `new_doc` or `open_doc`, and `new_mail`, `reply`,
 `forward` and `new_appointment` mark the text they insert. The reply lists
-what was marked under `marked`. Do not remove a mark and do not underline or
-highlight text to imitate one: the user takes it off once they have reviewed
-the text. Code: `scripts/ai_mark.py`.
+what was marked under `marked`. Do not remove a mark and do not underline
+text to imitate one: the user takes it off by removing the underline once
+they have reviewed the text. Code: `scripts/ai_mark.py`.
 
 - **Word:** the call runs with Track Changes on, so the new text can be found.
   A document that was not tracking returns to that state with your changes
   accepted (and marked), unless your call turned tracking on itself.
 - **Text the tool cannot see** — typed into an open Outlook draft through its
-  `WordEditor` — mark yourself with `mark_ai(range)`; it takes a Word range
-  (one reached through an Outlook item gets the highlight), a PowerPoint
-  `TextRange2` or an Excel range.
+  `WordEditor` — mark yourself with `mark_ai(range)`; it takes a Word range, a
+  PowerPoint `TextRange2` or an Excel range.
 
 ## How to call it
 
@@ -634,6 +632,16 @@ m                   # readback: attendees, room, teams: true, description, NOT s
 - **Show the user the options and let them choose** — list two or three
   slots with the free room, and mention anyone `away_days` or `remote`
   (working elsewhere: they will join on Teams). Compose only after they pick.
+- **Missing subject or description: ask once, briefly, then carry on.** When
+  the user gave no subject or nothing to put in the description and you
+  cannot take it from the conversation, propose your own and ask in the SAME
+  question call as the time slot — in Hermes one `clarify` with buttons, your
+  proposal as the first choice (e.g. "Subject: Strategy review — OK?"). Do
+  not ask about what you can infer, and never ask twice. `clarify` waits a
+  short while (`agent.clarify_timeout`, 90 s by default) and then answers
+  `"outcome": "timed_out"`: go ahead with your proposals, compose the item,
+  and say which ones you chose — the user still reviews it before sending.
+  Without a question tool, compose with your proposals and say so.
 - **What is checked:** everyone's free/busy as Exchange publishes it — the
   same data as the Scheduling Assistant: busy, tentative, out of office
   (leave, sick days, when entered in the calendar), working elsewhere. The
@@ -654,8 +662,13 @@ m                   # readback: attendees, room, teams: true, description, NOT s
   Read `teams` in the answer: if it is `false`, tell the user to press
   *Teams meeting* in the ribbon before sending.
 - **Description:** `html=` is rebuilt in the item's editor — paragraphs,
-  bold/italic, bullet and numbered lists, clickable links. The Teams block
-  stays below it.
+  bold/italic, bullet and numbered lists, clickable links. With `teams=True`
+  the Teams block is added first and the description goes above it, so the
+  add-in's rewrite of the body cannot drop your links.
+- **Slow call?** A call that runs past the timeout keeps running in Office
+  (the Teams button alone can take a minute). The answer says "STILL
+  RUNNING": do not compose the meeting again. Call again after a short wait;
+  the late result comes with that answer.
 - Names that do not resolve (`unresolved`), or a person with no free/busy
   (`note`: "not checked"), are **not** in the result. Say so; never present
   a slot as suiting someone whose calendar was not read.

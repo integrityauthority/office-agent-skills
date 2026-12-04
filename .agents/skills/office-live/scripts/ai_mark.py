@@ -5,16 +5,15 @@ Off unless the deployment turns it on:
     OFFICE_LIVE_MARK_AI=on            (1, true, yes or on)
     OFFICE_LIVE_MARK_COLOR=#0F9ED5    (optional, #RRGGBB)
 
-Word and PowerPoint get a thick underline in that colour and nothing else
-changes. Outlook drafts and appointments get a text highlight in the nearest
-light highlight colour instead (an underline is drawn twice in Outlook's dark
-editor). Excel has neither a thick nor a coloured underline, so a cell the
-agent wrote gets a double underline in the text's own colour.
+Word, PowerPoint and Outlook drafts and meetings get a thick underline in that
+colour and nothing else changes. Excel has neither a thick nor a coloured
+underline, so a cell the agent wrote gets a double underline in the text's
+own colour.
 
 The model does not apply the mark; office_exec does, around every call.
 begin() notes what each document the agent works on holds, end() marks what
-was added in between. The user removes a mark by taking the underline (in
-Outlook: the highlight) off once they have reviewed the text.
+was added in between. The user removes a mark by taking the underline off once
+they have reviewed the text.
 
     Word        the call runs with Track Changes on, and every insertion it
                 made is marked. A document that was not tracking goes back to
@@ -67,91 +66,25 @@ def color_com(hex_color: str | None = None) -> int:
     return int(h[0:2], 16) + int(h[2:4], 16) * 256 + int(h[4:6], 16) * 65536
 
 
-# Outlook items are marked with a text highlight, not an underline: in
-# Outlook's dark editor EVERY underline is drawn as two lines (a thin one in
-# the text colour plus the underline itself) — a plain Ctrl+U as much as the
-# thick coloured mark, in mail and appointments alike (checked live,
-# 2026-12-04). A highlight draws as one, survives the HTML round trip and
-# comes off with one click (Text Highlight Color > No Color). Word's
-# highlight has a fixed palette; these are the light ones, readable under
-# dark text, as (wdColorIndex, CSS name, RGB).
-_HIGHLIGHTS = ((3, "aqua", (0x00, 0xFF, 0xFF)),       # turquoise
-               (4, "lime", (0x00, 0xFF, 0x00)),       # bright green
-               (7, "yellow", (0xFF, 0xFF, 0x00)),
-               (5, "fuchsia", (0xFF, 0x00, 0xFF)),    # pink
-               (16, "silver", (0xC0, 0xC0, 0xC0)))    # gray 25%
-
-
-def highlight() -> tuple[int, str]:
-    """(wdColorIndex, CSS name) of the palette highlight nearest the colour."""
-    h = color().lstrip("#")
-    rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
-    index, name, _ = min(_HIGHLIGHTS, key=lambda c: sum((a - b) ** 2 for a, b in zip(c[2], rgb)))
-    return index, name
-
-
 def css() -> str:
-    """The Outlook mark in HTML: Word's own export form of a highlight."""
-    name = highlight()[1]
-    return f"background:{name};mso-highlight:{name}"
+    """The same mark in HTML. Outlook's editor reads the mso properties.
 
+    No text-decoration-color: with it, Outlook's editor drew a second, thin
+    underline in the text colour above the thick coloured one (checked on a
+    live draft, 2026-12-02).
 
-_SKIP_TEXT_IN = {"head", "style", "script", "title"}
-
-
-def mark_html(fragment: str) -> str:
-    """`fragment` with every piece of text wrapped in a highlight span.
-
-    A span is the only carrier Outlook's editor turns into a highlight: the
-    same style on a <div> or <p> became paragraph shading instead (checked
-    live). Tags, attributes, links and comments pass through unchanged."""
-    import html as _html
-    from html.parser import HTMLParser
-
-    style, out = css(), []
-
-    class Rewriter(HTMLParser):
-        skip = 0
-
-        def handle_starttag(self, tag, attrs):
-            out.append(self.get_starttag_text())
-            if tag in _SKIP_TEXT_IN:
-                self.skip += 1
-
-        def handle_startendtag(self, tag, attrs):
-            out.append(self.get_starttag_text())
-
-        def handle_endtag(self, tag):
-            out.append(f"</{tag}>")
-            if tag in _SKIP_TEXT_IN and self.skip:
-                self.skip -= 1
-
-        def handle_data(self, data):
-            if self.skip:                    # CSS or script, as written ("a > b")
-                out.append(data)
-                return
-            text = _html.escape(data, quote=False)
-            out.append(f'<span style="{style}">{text}</span>' if data.strip() else text)
-
-        def handle_comment(self, data):
-            out.append(f"<!--{data}-->")
-
-        def handle_decl(self, decl):
-            out.append(f"<!{decl}>")
-
-        def handle_pi(self, data):
-            out.append(f"<?{data}>")
-
-    parser = Rewriter(convert_charrefs=True)
-    parser.feed(fragment)
-    parser.close()
-    return "".join(out)
+    Outlook's DARK editor still draws a thin text-coloured line under every
+    underline, a plain Ctrl+U included (checked live, 2026-12-04): that is
+    how the editor renders, not a second format, and taking the underline
+    off once removes both. A highlight was tried in its place and dropped:
+    the same underline everywhere is easier to recognise and to remove."""
+    c = color()
+    return f"text-decoration:underline;text-underline:thick;text-underline-color:{c}"
 
 
 def describe() -> dict:
     return {"on": enabled(), "color": color(),
-            "word_ppt": "thick underline in that colour",
-            "outlook": f"text highlight ({highlight()[1]}, nearest to that colour)",
+            "word_ppt_outlook": "thick underline in that colour",
             "excel": "double underline (Excel has no thick or coloured one)"}
 
 
@@ -486,8 +419,10 @@ def mark_word(rng):
 
 
 def mark_outlook(rng):
-    """The mark on a Word range of an Outlook item's editor (see _HIGHLIGHTS)."""
-    rng.HighlightColorIndex = highlight()[0]
+    """The mark on a Word range of an Outlook item's editor: the same
+    underline as in Word, applied after the item's links (their own style
+    would otherwise replace it)."""
+    mark_word(rng)
 
 
 # ------------------------------------------------------------- PowerPoint ---
