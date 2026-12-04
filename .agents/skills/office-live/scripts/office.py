@@ -427,12 +427,14 @@ def _open_by_key(app, host, key):
     return None
 
 
-def begin_exec(code=""):
+def begin_exec(code="", namespace=None):
     """A snippet is starting. Forget which hosts it has called new_doc for,
-    and note what the watched documents hold so the new text can be marked
-    (ai_mark; off unless the deployment turns it on)."""
+    and note what the watched documents it can reach hold, so the new text
+    can be marked (ai_mark; off unless the deployment turns it on).
+    `namespace` is the one the snippet runs in; without it every watched
+    document is noted."""
     _TOUCHED.clear()
-    ai_mark.begin(code)
+    ai_mark.begin(code, namespace)
 
 
 def finish_exec(ok):
@@ -1142,8 +1144,13 @@ def status():
                     "saved": bool(d.Saved),
                 }
                 if host == "word":
-                    item["track_revisions"] = bool(d.TrackRevisions)
-                    item["revisions"] = d.Revisions.Count
+                    # Word refuses these while a comment card is selected in
+                    # its pane; that cost the whole Word list its documents.
+                    try:
+                        item["track_revisions"] = bool(d.TrackRevisions)
+                        item["revisions"] = d.Revisions.Count
+                    except Exception as e:
+                        item["revisions_error"] = str(e)[:160]
                 # Say up front whether the safety protocol's backup step is
                 # even possible: a SharePoint/OneDrive document has no local
                 # file to copy, so version history is the only net.
