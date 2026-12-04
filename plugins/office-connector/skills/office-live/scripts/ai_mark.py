@@ -5,14 +5,16 @@ Off unless the deployment turns it on:
     OFFICE_LIVE_MARK_AI=on            (1, true, yes or on)
     OFFICE_LIVE_MARK_COLOR=#0F9ED5    (optional, #RRGGBB)
 
-Word, PowerPoint and Outlook drafts get a thick underline in that colour and
-nothing else changes. Excel has neither a thick nor a coloured underline, so a
-cell the agent wrote gets a double underline in the text's own colour.
+Word and PowerPoint get a thick underline in that colour and nothing else
+changes. Outlook drafts and appointments get a text highlight in the nearest
+light highlight colour instead (an underline is drawn twice in Outlook's dark
+editor). Excel has neither a thick nor a coloured underline, so a cell the
+agent wrote gets a double underline in the text's own colour.
 
 The model does not apply the mark; office_exec does, around every call.
 begin() notes what each document the agent works on holds, end() marks what
-was added in between. The user removes a mark by taking the underline off once
-they have reviewed the text.
+was added in between. The user removes a mark by taking the underline (in
+Outlook: the highlight) off once they have reviewed the text.
 
     Word        the call runs with Track Changes on, and every insertion it
                 made is marked. A document that was not tracking goes back to
@@ -21,7 +23,8 @@ they have reviewed the text.
     PowerPoint  the text of every shape (groups and table cells included) is
                 compared before and after; the inserted characters are marked.
     Excel       SheetChange events name the cells written during the call.
-    Outlook     new_mail, reply and forward put the mark on the text they insert.
+    Outlook     new_mail, reply, forward and new_appointment put the mark on
+                the text they insert.
 
 Only documents the agent reached through attach, new_doc or open_doc are
 watched, so a document the user is typing in elsewhere is left alone.
@@ -64,20 +67,91 @@ def color_com(hex_color: str | None = None) -> int:
     return int(h[0:2], 16) + int(h[2:4], 16) * 256 + int(h[4:6], 16) * 65536
 
 
-def css() -> str:
-    """The same mark in HTML. Outlook's editor reads the mso properties.
+# Outlook items are marked with a text highlight, not an underline: in
+# Outlook's dark editor EVERY underline is drawn as two lines (a thin one in
+# the text colour plus the underline itself) — a plain Ctrl+U as much as the
+# thick coloured mark, in mail and appointments alike (checked live,
+# 2026-12-04). A highlight draws as one, survives the HTML round trip and
+# comes off with one click (Text Highlight Color > No Color). Word's
+# highlight has a fixed palette; these are the light ones, readable under
+# dark text, as (wdColorIndex, CSS name, RGB).
+_HIGHLIGHTS = ((3, "aqua", (0x00, 0xFF, 0xFF)),       # turquoise
+               (4, "lime", (0x00, 0xFF, 0x00)),       # bright green
+               (7, "yellow", (0xFF, 0xFF, 0x00)),
+               (5, "fuchsia", (0xFF, 0x00, 0xFF)),    # pink
+               (16, "silver", (0xC0, 0xC0, 0xC0)))    # gray 25%
 
-    No text-decoration-color: with it, Outlook's editor drew a second, thin
-    underline in the text colour above the thick coloured one (checked on a
-    live draft, 2026-12-02). Without it the draft shows one thick line in the
-    mark colour."""
-    c = color()
-    return f"text-decoration:underline;text-underline:thick;text-underline-color:{c}"
+
+def highlight() -> tuple[int, str]:
+    """(wdColorIndex, CSS name) of the palette highlight nearest the colour."""
+    h = color().lstrip("#")
+    rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    index, name, _ = min(_HIGHLIGHTS, key=lambda c: sum((a - b) ** 2 for a, b in zip(c[2], rgb)))
+    return index, name
+
+
+def css() -> str:
+    """The Outlook mark in HTML: Word's own export form of a highlight."""
+    name = highlight()[1]
+    return f"background:{name};mso-highlight:{name}"
+
+
+_SKIP_TEXT_IN = {"head", "style", "script", "title"}
+
+
+def mark_html(fragment: str) -> str:
+    """`fragment` with every piece of text wrapped in a highlight span.
+
+    A span is the only carrier Outlook's editor turns into a highlight: the
+    same style on a <div> or <p> became paragraph shading instead (checked
+    live). Tags, attributes, links and comments pass through unchanged."""
+    import html as _html
+    from html.parser import HTMLParser
+
+    style, out = css(), []
+
+    class Rewriter(HTMLParser):
+        skip = 0
+
+        def handle_starttag(self, tag, attrs):
+            out.append(self.get_starttag_text())
+            if tag in _SKIP_TEXT_IN:
+                self.skip += 1
+
+        def handle_startendtag(self, tag, attrs):
+            out.append(self.get_starttag_text())
+
+        def handle_endtag(self, tag):
+            out.append(f"</{tag}>")
+            if tag in _SKIP_TEXT_IN and self.skip:
+                self.skip -= 1
+
+        def handle_data(self, data):
+            if self.skip:                    # CSS or script, as written ("a > b")
+                out.append(data)
+                return
+            text = _html.escape(data, quote=False)
+            out.append(f'<span style="{style}">{text}</span>' if data.strip() else text)
+
+        def handle_comment(self, data):
+            out.append(f"<!--{data}-->")
+
+        def handle_decl(self, decl):
+            out.append(f"<!{decl}>")
+
+        def handle_pi(self, data):
+            out.append(f"<?{data}>")
+
+    parser = Rewriter(convert_charrefs=True)
+    parser.feed(fragment)
+    parser.close()
+    return "".join(out)
 
 
 def describe() -> dict:
     return {"on": enabled(), "color": color(),
-            "word_ppt_outlook": "thick underline in that colour",
+            "word_ppt": "thick underline in that colour",
+            "outlook": f"text highlight ({highlight()[1]}, nearest to that colour)",
             "excel": "double underline (Excel has no thick or coloured one)"}
 
 
@@ -167,18 +241,142 @@ def _snapshot(host, key, doc):
                      "before": {k: text for k, (_tr, text) in _ppt_ranges(doc).items()}}
 
 
-def begin(code: str = ""):
-    """A call is starting: note what every watched document holds."""
+def begin(code: str = "", namespace: dict | None = None):
+    """A call is starting: note what every watched document it can reach holds.
+
+    Noting costs: PowerPoint's text is read shape by shape, measured at 4-30 s
+    per open deck (30 s for 111 slides). Doing it for every watched document
+    before every call made an Outlook-only snippet take 40-60 s once a deck
+    had been attached. With the snippet's namespace, reach() narrows it to
+    what the code can touch; without one, everything is noted as before."""
     global _ACTIVE, _CODE
     _reset()
     if not enabled():
         return
     _ACTIVE, _CODE = True, code or ""
+    targets = reach(code, namespace) if namespace is not None else None
     for key, (host, doc) in list(_SEEN.items()):
+        if targets is not None and host not in targets and key not in targets:
+            continue
         try:
             _snapshot(host, key, doc)
         except Exception:
             _SEEN.pop(key, None)                  # closed since, or gone
+
+
+# ----------------------------------------------------------------- reach ---
+#
+# What a snippet can touch, read from its code and the objects its names hold
+# in the persistent namespace. None means "cannot tell": note everything. A
+# document reached in the call through attach, open_doc or new_doc is noted
+# by see() at that moment anyway, before the code writes to it.
+
+_OUR_MODULES = {"office", "outlook", "ai_mark", "office_kernel"}
+_OPEN_DOORS = {"win32com", "pythoncom", "comtypes", "GetActiveObject", "GetObject",
+               "Dispatch", "DispatchEx", "EnsureDispatch", "exec", "eval", "globals",
+               "vars", "locals", "__import__", "importlib"}
+_LIBRARIES = {"Word": "word", "PowerPoint": "ppt", "Excel": "excel", "Outlook": "outlook"}
+
+
+def reach(code: str, namespace: dict) -> set | None:
+    """Hosts ("word", "ppt", ...) and document keys the code can touch, or
+    None when that cannot be told (then every watched document counts)."""
+    import ast
+    try:
+        tree = ast.parse(code or "")
+    except SyntaxError:
+        return None
+    found: set = set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute) and node.attr in _OPEN_DOORS:
+            return None
+        elif isinstance(node, ast.Import):
+            if any(a.name.split(".")[0] in _OPEN_DOORS | _OUR_MODULES for a in node.names):
+                return None
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[0] in _OPEN_DOORS | _OUR_MODULES:
+                return None
+    for name in names:
+        if name in _OPEN_DOORS:
+            return None
+        if name in namespace:
+            part = _reach_of(namespace[name])
+            if part is None:
+                return None
+            found |= part
+    return found
+
+
+def _reach_of(value, depth=0) -> set | None:
+    import types
+    if value is None or isinstance(value, (str, bytes, int, float, bool, complex)):
+        return set()
+    if isinstance(value, types.ModuleType):
+        root = value.__name__.split(".")[0]
+        return None if root in _OPEN_DOORS | _OUR_MODULES else set()
+    if hasattr(value, "_oleobj_"):
+        return _com_reach(value)
+    if isinstance(value, (list, tuple, set, frozenset, dict)):
+        if depth >= 2:
+            return None
+        items = list(value.values() if isinstance(value, dict) else value)
+        if len(items) > 50:
+            return None
+        found = set()
+        for item in items:
+            part = _reach_of(item, depth + 1)
+            if part is None:
+                return None
+            found |= part
+        return found
+    module = getattr(value, "__module__", None) or getattr(type(value), "__module__", None)
+    if module in _OUR_MODULES:
+        return set()            # a helper (it reaches documents through see()),
+                                # or an Outlook wrapper (_Guarded / _Composed)
+    if isinstance(value, (types.FunctionType, types.MethodType, type)):
+        return None             # defined by the model: could touch anything
+    kind = type(value)
+    if kind.__module__ == "builtins":
+        import builtins
+        # a class the model defined in a snippet also says "builtins"
+        return set() if getattr(builtins, kind.__name__, None) is kind else None
+    if kind.__module__.split(".")[0] in ("datetime", "decimal", "fractions", "re",
+                                         "pathlib", "collections", "json"):
+        return set()
+    return None
+
+
+def _typelib(obj) -> str | None:
+    try:
+        return obj._oleobj_.GetTypeInfo().GetContainingTypeLib()[0].GetDocumentation(-1)[0]
+    except Exception:
+        return None
+
+
+def _com_reach(obj) -> set | None:
+    """The document (or else the host) a COM object belongs to. Walks up
+    .Parent: a TextRange2 is a shared Office object, its shape is PowerPoint's."""
+    host = None
+    for _ in range(8):
+        if host is None:
+            host = _LIBRARIES.get(_typelib(obj))
+            if host in ("outlook", "excel"):
+                return {host}
+        if host == "ppt" and _has(obj, "Slides") and _has(obj, "FullName"):
+            return {_key(obj)}
+        if host == "word" and _has(obj, "TrackRevisions"):
+            return {_key(obj)}
+        try:
+            parent = obj.Parent
+        except Exception:
+            break
+        if parent is None or not hasattr(parent, "_oleobj_"):
+            break
+        obj = parent
+    return {host} if host else None
 
 
 def end():
@@ -287,9 +485,84 @@ def mark_word(rng):
     rng.Font.UnderlineColor = color_com()
 
 
+def mark_outlook(rng):
+    """The mark on a Word range of an Outlook item's editor (see _HIGHLIGHTS)."""
+    rng.HighlightColorIndex = highlight()[0]
+
+
 # ------------------------------------------------------------- PowerPoint ---
 
 def _ppt_ranges(pres) -> dict:
+    """{(slide id, shape id[, row, col]): (TextRange2, text)} for every text
+    in the deck. Read over raw IDispatch when it can be: pywin32's dynamic
+    objects look every name up again and build type info for each new
+    object, 10.7 ms a shape against 3.7 ms raw (measured on a 111-slide deck,
+    30 s for the whole of it before)."""
+    ole = getattr(pres, "_oleobj_", None)
+    if ole is not None:
+        try:
+            return _ppt_ranges_raw(ole)
+        except Exception:
+            pass
+    return _ppt_ranges_dynamic(pres)
+
+
+_DISPIDS: dict = {}
+
+
+def _get(obj, role, name, *args):
+    """obj.name(*args) on a raw IDispatch. DISPIDs are fixed per interface, so
+    they are cached by the object's role in the walk (a Shape, a TextRange2)."""
+    import pythoncom
+    dispid = _DISPIDS.get((role, name))
+    if dispid is None:
+        dispid = _DISPIDS[(role, name)] = obj.GetIDsOfNames(name)
+    return obj.Invoke(dispid, 0, pythoncom.DISPATCH_PROPERTYGET | pythoncom.DISPATCH_METHOD,
+                      True, *args)
+
+
+def _ppt_ranges_raw(pres) -> dict:
+    out = {}
+    slides = _get(pres, "pres", "Slides")
+    for s in range(1, _get(slides, "slides", "Count") + 1):
+        slide = _get(slides, "slides", "Item", s)
+        _shape_ranges_raw(_get(slide, "slide", "Shapes"), "shapes",
+                          (int(_get(slide, "slide", "SlideID")),), out)
+    return out
+
+
+def _shape_ranges_raw(shapes, role, prefix, out):
+    for i in range(1, _get(shapes, role, "Count") + 1):
+        shape = _get(shapes, role, "Item", i)
+        key = prefix + (int(_get(shape, "shape", "Id")),)
+        try:
+            if int(_get(shape, "shape", "Type")) == MSO_GROUP:
+                _shape_ranges_raw(_get(shape, "shape", "GroupItems"), "group", key, out)
+                continue
+        except Exception:
+            pass
+        try:
+            if _get(shape, "shape", "HasTable"):
+                table = _get(shape, "shape", "Table")
+                rows = _get(_get(table, "table", "Rows"), "rows", "Count")
+                cols = _get(_get(table, "table", "Columns"), "cols", "Count")
+                for r in range(1, rows + 1):
+                    for c in range(1, cols + 1):
+                        cell = _get(_get(table, "table", "Cell", r, c), "cell", "Shape")
+                        text_range = _get(_get(cell, "shape", "TextFrame2"), "tf2", "TextRange")
+                        out[key + (r, c)] = (text_range, _get(text_range, "tr", "Text") or "")
+                continue
+        except Exception:
+            pass
+        try:
+            if _get(shape, "shape", "HasTextFrame"):
+                text_range = _get(_get(shape, "shape", "TextFrame2"), "tf2", "TextRange")
+                out[key] = (text_range, _get(text_range, "tr", "Text") or "")
+        except Exception:
+            pass
+
+
+def _ppt_ranges_dynamic(pres) -> dict:
     out = {}
     slides = pres.Slides
     for s in range(1, slides.Count + 1):
@@ -347,6 +620,9 @@ def _end_ppt(state) -> int:
         old = before.get(key, "")
         if text == old:
             continue
+        if not hasattr(text_range, "_oleobj_") and type(text_range).__name__ == "PyIDispatch":
+            import win32com.client
+            text_range = win32com.client.Dispatch(text_range)   # from the raw walk
         for start, length in inserted_spans(old, text):
             mark_ppt(_characters(text_range, start + 1, length))
             marked += 1
@@ -410,6 +686,9 @@ def mark(target) -> str:
     """Mark one range by hand: a Word Range (also an Outlook draft's
     WordEditor range), a PowerPoint TextRange2 or an Excel Range. For text
     the automatic marking cannot see. Returns which kind it marked."""
+    if type(target).__name__ == "_Guarded":         # reached through an Outlook item
+        mark_outlook(object.__getattribute__(target, "_o"))
+        return "outlook"
     if _has(target, "Address"):
         target.Font.Underline = XL_UNDERLINE_DOUBLE
         return "excel"

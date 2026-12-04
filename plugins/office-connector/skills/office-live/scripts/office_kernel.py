@@ -101,63 +101,183 @@ def _next_request(pythoncom):
                 pass
 
 
+def _execute(code) -> dict:
+    """One request on the COM thread: a snippet, or None for a reset."""
+    if code is None:
+        _seed_namespace()
+        return {"ok": True, "result": "namespace reset"}
+    import office as _office_mod
+    try:
+        # The namespace lets ai_mark snapshot only what the snippet can reach.
+        _office_mod.begin_exec(code, _NS)
+        result = _run_snippet(code)
+        marked = _office_mod.finish_exec(True)
+        if marked:
+            result["marked"] = marked
+        return result
+    except SyntaxError as e:
+        try:
+            _office_mod.finish_exec(False)
+        except Exception:
+            pass
+        return {"ok": False, "error": f"SyntaxError: {e}",
+                "hint": "send plain Python; the last expression's "
+                        "value is returned automatically"}
+    except Exception as e:
+        hint = ""
+        if isinstance(e, _office_mod.OfficeError):
+            hint = e.hint
+        code_attr = getattr(e, "hresult", None)
+        if code_attr == -2147418111:
+            hint = ("Office rejected the call — usually a modal dialog is "
+                    "open. Ask the user to dismiss it; do not retry blindly.")
+        try:
+            _office_mod.finish_exec(False)
+        except Exception:
+            pass
+        return {"ok": False,
+                "error": f"{type(e).__name__}: {e}",
+                "hint": hint,
+                "traceback": traceback.format_exc(limit=3)}
+
+
 def _com_worker():
     import pythoncom
     pythoncom.CoInitialize()
     _seed_namespace()
     while True:
         code, reply = _next_request(pythoncom)
+        ticket = reply if isinstance(reply, _Ticket) else None
+        if ticket:
+            ticket.started()
         try:
-            if code is None:                      # reset request
-                _seed_namespace()
-                reply.put({"ok": True, "result": "namespace reset"})
-                continue
-            import office as _office_mod
-            if hasattr(_office_mod, "begin_exec"):
-                _office_mod.begin_exec(code)
-            result = _run_snippet(code)
-            if hasattr(_office_mod, "finish_exec"):
-                marked = _office_mod.finish_exec(True)
-                if marked:
-                    result["marked"] = marked
+            result = _execute(code)
+        except BaseException as e:                       # never lose the thread
+            result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        if ticket:
+            ticket.finish(result)
+        else:
             reply.put(result)
-        except SyntaxError as e:
-            try:
-                _office_mod.finish_exec(False)
-            except Exception:
-                pass
-            reply.put({"ok": False, "error": f"SyntaxError: {e}",
-                       "hint": "send plain Python; the last expression's "
-                               "value is returned automatically"})
-        except Exception as e:
-            hint = ""
-            import office
-            if isinstance(e, office.OfficeError):
-                hint = e.hint
-            code_attr = getattr(e, "hresult", None)
-            if code_attr == -2147418111:
-                hint = ("Office rejected the call — usually a modal dialog is "
-                        "open. Ask the user to dismiss it; do not retry blindly.")
-            try:
-                _office_mod.finish_exec(False)
-            except Exception:
-                pass
-            reply.put({"ok": False,
-                       "error": f"{type(e).__name__}: {e}",
-                       "hint": hint,
-                       "traceback": traceback.format_exc(limit=3)})
+
+
+# ------------------------------------------------------------ waiting ---
+#
+# A call that runs past the timeout keeps running on the COM thread: there is
+# no way to interrupt Office mid-call. Before, the caller got "did not return
+# within 120s", the model asked for status(), and that call queued behind the
+# first and timed out as well, two minutes at a time. The model then repeated
+# the action, unsure whether it had happened. Now a late call is remembered:
+# while it runs, new calls are answered at once with "still running", and its
+# result, when it comes, rides along with the next answer.
+
+DEFAULT_TIMEOUT_SECONDS = 120
+_lock = threading.Lock()
+_running: "_Ticket | None" = None
+_late: list = []
+
+
+def _timeout() -> float:
+    import os
+    try:
+        value = float(os.environ.get("OFFICE_EXEC_TIMEOUT", ""))
+        return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
+    except ValueError:
+        return DEFAULT_TIMEOUT_SECONDS
+
+
+class _Ticket:
+    """One submitted call, shared by the caller and the COM thread."""
+
+    def __init__(self, code):
+        import time
+        self.code, self.created = code, time.monotonic()
+        self.since = None
+        self.abandoned = False
+        self.reply: "queue.Queue[dict]" = queue.Queue()
+
+    def started(self):
+        global _running
+        import time
+        with _lock:
+            self.since = time.monotonic()
+            _running = self
+
+    def finish(self, result):
+        global _running
+        import time
+        with _lock:
+            if _running is self:
+                _running = None
+            if self.abandoned:
+                _late.append(_summary(self, result, time.monotonic() - (self.since or self.created)))
+            else:
+                self.reply.put(result)
+
+
+def _summary(ticket, result, seconds):
+    out = {"code_start": (ticket.code or "office_reset")[:120],
+           "seconds": round(seconds, 1), "ok": result.get("ok")}
+    for key in ("result", "error", "hint", "marked"):
+        if result.get(key) not in (None, ""):
+            out[key] = result[key]
+    if result.get("stdout"):
+        out["stdout"] = result["stdout"][-1500:]
+    try:
+        json.dumps(out)
+    except TypeError:
+        out["result"] = repr(out.get("result"))
+    return out
+
+
+def _busy_answer(ticket):
+    import time
+    seconds = time.monotonic() - (ticket.since or ticket.created)
+    return {"ok": False,
+            "error": f"Office is still running the previous call ({seconds:.0f}s so far); "
+                     "this call was NOT run",
+            "hint": "do not repeat the previous action — wait (for example 20-30s) and "
+                    "call again; the previous call's result comes with the next answer. "
+                    "If it never finishes, a dialog is probably open in Office: ask the "
+                    "user to look at it.",
+            "previous_call": (ticket.code or "office_reset")[:120]}
 
 
 def _submit(code):
-    reply: "queue.Queue[dict]" = queue.Queue()
-    _requests.put((code, reply))
+    with _lock:
+        stuck = _running if _running is not None and _running.abandoned else None
+    if stuck is not None:
+        return _with_late(_busy_answer(stuck))
+    ticket = _Ticket(code)
+    _requests.put((code, ticket))
+    limit = _timeout()
     try:
-        return reply.get(timeout=120)
+        result = ticket.reply.get(timeout=limit)
     except queue.Empty:
-        return {"ok": False,
-                "error": "the COM call did not return within 120s",
-                "hint": "a modal dialog is probably open in Office — ask the "
-                        "user to dismiss it"}
+        with _lock:
+            try:
+                result = ticket.reply.get_nowait()        # finished just now
+            except queue.Empty:
+                ticket.abandoned = True
+                result = None
+        if result is None:
+            return {"ok": False,
+                    "error": f"the call did not return within {limit:.0f}s and is STILL "
+                             "RUNNING in Office",
+                    "hint": "do not repeat it: it may still complete. Wait, then call "
+                            "again (status() is enough) — its result comes with the next "
+                            "answer. If it never finishes, a modal dialog is probably "
+                            "open in Office: ask the user to dismiss it."}
+    return _with_late(result)
+
+
+def _with_late(result):
+    with _lock:
+        late = list(_late)
+        _late.clear()
+    if late:
+        result = dict(result)
+        result["previous_call"] = late[-1] if len(late) == 1 else late
+    return result
 
 
 # ------------------------------------------------------------------- tools ---

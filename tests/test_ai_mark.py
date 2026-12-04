@@ -277,13 +277,123 @@ def test_excel_marks_written_cells_of_watched_books_only(monkeypatch):
 # ---------------------------------------------------------------- Outlook ---
 
 def test_outlook_fragment_carries_the_mark_only_when_on(monkeypatch):
-    assert "text-underline" not in outlook._fragment(body="Hello")
+    assert "mso-highlight" not in outlook._fragment(body="Hello")
     switch_on(monkeypatch)
     fragment = outlook._fragment(body="Hello\n\nSecond paragraph")
-    assert "text-underline:thick" in fragment and "#0F9ED5" in fragment
     assert fragment.count("<div") == 1                     # one div around it all
-    # text-decoration-color made Outlook draw a second, thin line (2026-12-02).
-    assert "text-decoration-color" not in fragment
+    assert fragment.count('<span style="background:aqua;mso-highlight:aqua">') == 2
+    # Outlook's dark editor drew every underline twice (2026-12-02, 2026-12-04).
+    assert "underline" not in fragment
+
+
+def test_highlight_is_the_nearest_light_palette_colour(monkeypatch):
+    assert ai_mark.highlight() == (3, "aqua")              # #0F9ED5 -> turquoise
+    monkeypatch.setenv("OFFICE_LIVE_MARK_COLOR", "#F5D000")
+    assert ai_mark.highlight() == (7, "yellow")
+    monkeypatch.setenv("OFFICE_LIVE_MARK_COLOR", "#2E8B57")
+    assert ai_mark.highlight() == (4, "lime")
+
+
+def test_mark_html_wraps_text_and_keeps_markup():
+    html = ('<style>div > p {color: red}</style><p>Dear <b>Jane</b>,</p>\n'
+            '<p>See <a href="https://example.org/a?b=1&amp;c=2">the deck</a> &amp; notes'
+            '<br/></p><!-- keep -->')
+    out = ai_mark.mark_html(html)
+    span = '<span style="background:aqua;mso-highlight:aqua">'
+    assert out.startswith("<style>div > p {color: red}</style>")   # CSS untouched
+    assert f"<p>{span}Dear </span><b>{span}Jane</span></b>{span},</span></p>" in out
+    assert f'<a href="https://example.org/a?b=1&amp;c=2">{span}the deck</span></a>' in out
+    assert f"{span} &amp; notes</span><br/>" in out
+    assert "</p>\n<p>" in out                              # whitespace between tags as is
+    assert out.endswith("<!-- keep -->")
+
+
+# ------------------------------------------------------------------ reach ---
+
+class FakeOle:
+    def __init__(self, library):
+        self.library = library
+
+    def GetTypeInfo(self):
+        library = self.library
+        lib = type("TypeLib", (), {"GetDocumentation": lambda self, i: (library, "", 0, None)})()
+        return type("TypeInfo", (), {"GetContainingTypeLib": lambda self: (lib, 0)})()
+
+
+def com(obj, library):
+    obj._oleobj_ = FakeOle(library)
+    return obj
+
+
+def test_begin_notes_only_what_the_code_can_reach(monkeypatch):
+    """A deck attached earlier was read shape by shape before every call,
+    40-60 s per Outlook-only snippet (measured on a 111-slide deck)."""
+    switch_on(monkeypatch)
+    pres = com(Presentation("c:\\decks\\big.pptx"), "PowerPoint")
+    ai_mark.see("ppt", pres)
+    ns = {"pres": pres, "new_appointment": outlook.new_appointment, "re": __import__("re")}
+    ai_mark.begin("import re\nm = new_appointment('Review', '2026-12-08 09:00')", ns)
+    assert ai_mark._PPT == {}
+    ai_mark.end()
+    ai_mark.begin("pres.Slides.Item(1)", ns)
+    assert list(ai_mark._PPT) == ["c:\\decks\\big.pptx"]
+    ai_mark.end()
+    ai_mark.begin("anything()")                            # no namespace: everything
+    assert list(ai_mark._PPT) == ["c:\\decks\\big.pptx"]
+
+
+def test_reach_finds_the_document_behind_an_object():
+    doc = com(WordDoc("c:\\docs\\memo.docx"), "Word")
+    rng = com(type("Rng", (), {})(), "Word")
+    rng.Parent = doc
+    shape_text = com(type("TextRange2", (), {})(), "Microsoft Office")   # shared mso object
+    pres = com(Presentation("c:\\decks\\deck.pptx"), "PowerPoint")
+    shape_text.Parent = com(type("Shape", (), {"Parent": pres})(), "PowerPoint")
+    ns = {"rng": rng, "tr": shape_text, "rows": [1, "a", None], "when": __import__("datetime").date.today()}
+    assert ai_mark.reach("rng.InsertAfter('x')", ns) == {"c:\\docs\\memo.docx"}
+    assert ai_mark.reach("tr.Text = 'x'", ns) == {"c:\\decks\\deck.pptx"}
+    assert ai_mark.reach("print(rows, when)", ns) == set()
+
+
+@pytest.mark.parametrize("code", [
+    "helper()",                                            # a function the model defined
+    "import win32com.client\nwin32com.client.GetActiveObject('Word.Application')",
+    "x = GetActiveObject('PowerPoint.Application')",
+    "exec(src)",
+    "box.thing",                                           # an instance of the model's class
+    "def broken(:",
+])
+def test_reach_gives_up_when_it_cannot_tell(code):
+    Box = type("Box", (), {"__module__": "builtins"})
+    ns = {"helper": lambda: None, "box": Box(), "src": "pass"}
+    assert ai_mark.reach(code, ns) is None
+
+
+# ------------------------------------------------------- Outlook editor ---
+
+class Editable:
+    def Execute(self):
+        return "found"
+
+    def Save(self):
+        return "saved"
+
+
+def test_an_items_word_editor_may_find_but_not_save(monkeypatch):
+    monkeypatch.setattr(ai_mark, "_typelib", lambda obj: "Word")
+    editor = outlook._Guarded(Editable())
+    assert editor.Execute() == "found"                     # Find.Execute in a description
+    with pytest.raises(outlook.OfficeError):
+        editor.Save()
+    monkeypatch.setattr(ai_mark, "_typelib", lambda obj: "Outlook")
+    with pytest.raises(outlook.OfficeError):
+        outlook._Guarded(Editable()).Execute()             # an Outlook object: still refused
+
+
+def test_mark_by_hand_on_an_outlook_range_highlights():
+    rng = type("R", (), {"HighlightColorIndex": 0})()
+    assert ai_mark.mark(outlook._Guarded(rng)) == "outlook"
+    assert rng.HighlightColorIndex == 3
 
 
 # ----------------------------------------------------------------- by hand ---

@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.2"
+  version: "2.7.3"
   author: Integritás Hatóság
 ---
 
@@ -36,24 +36,26 @@ there, so there is nothing to set up.
 When the deployment sets `OFFICE_LIVE_MARK_AI=on` (`office_status` reports it
 under `ai_marking`), every piece of text an `office_exec` call adds is marked
 so the user can see what to review: a thick underline in `#0F9ED5` (or
-`OFFICE_LIVE_MARK_COLOR`) in Word, PowerPoint and Outlook drafts, and a double
-underline in Excel, which has no thick or coloured underline. The rest of the
-formatting stays as you set it. A new document you write from scratch is
-marked in full.
+`OFFICE_LIVE_MARK_COLOR`) in Word and PowerPoint, a text highlight in the
+nearest light highlight colour in Outlook drafts and meetings (Outlook's dark
+editor draws every underline twice), and a double underline in Excel, which
+has no thick or coloured underline. The rest of the formatting stays as you
+set it. A new document you write from scratch is marked in full.
 
 You do not apply it. The tool does, after each call, in every document you
-reached through `attach`, `new_doc` or `open_doc`, and `new_mail`, `reply`
-and `forward` mark the text they insert. The reply lists what was marked
-under `marked`. Do not remove a mark and do not underline text to imitate
-one: the user takes it off by removing the underline once they have reviewed
+reached through `attach`, `new_doc` or `open_doc`, and `new_mail`, `reply`,
+`forward` and `new_appointment` mark the text they insert. The reply lists
+what was marked under `marked`. Do not remove a mark and do not underline or
+highlight text to imitate one: the user takes it off once they have reviewed
 the text. Code: `scripts/ai_mark.py`.
 
 - **Word:** the call runs with Track Changes on, so the new text can be found.
   A document that was not tracking returns to that state with your changes
   accepted (and marked), unless your call turned tracking on itself.
 - **Text the tool cannot see** — typed into an open Outlook draft through its
-  `WordEditor` — mark yourself with `mark_ai(range)`; it takes a Word range, a
-  PowerPoint `TextRange2` or an Excel range.
+  `WordEditor` — mark yourself with `mark_ai(range)`; it takes a Word range
+  (one reached through an Outlook item gets the highlight), a PowerPoint
+  `TextRange2` or an Excel range.
 
 ## How to call it
 
@@ -539,7 +541,11 @@ find_mail(query="missing documents", since_days=30)
 find_mail(sender="smith", unread=True)          # name OR e-mail address
 find_mail(folder_name="sent", since="2026-10-01", until="2026-10-15")
 get_mail(entry_id, max_chars=4000)               # one message, with body
-current_mail()                                   # what the user has selected/open
+current_mail()                                   # what the user has selected/open: readback dict
+                                                 # AND the item (c["subject"], c.Body); max_chars=
+# an open item's text as Word: wd = c.GetInspector.WordEditor; wd.Content.Find,
+# wd.Range(a, b), wd.Hyperlinks.Add(...) work. It has no .Selection
+# (wd.Application.Selection has). Saving, closing or mailing it is refused.
 
 # compose — opened for the user, NOT sent
 new_mail(to=["john.smith@example.org"], subject="Missing documents",

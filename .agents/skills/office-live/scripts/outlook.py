@@ -68,6 +68,16 @@ BLOCKED_CALLS = {
     "Close", "Respond", "Execute", "Remove", "Quit", "MarkAsTask",
     "ClearTaskFlag", "AddToPFFavorites",
 }
+# An item's editor (item.GetInspector.WordEditor) is a Word document: there
+# Find.Execute, Range.Copy / Move / Delete edit the draft's own text and are
+# allowed (refusing Execute broke the model's Find on a meeting description).
+# What leaves the draft is not: saving or closing it, mailing it, the
+# envelope that would carry it, printing, macros.
+WORD_BLOCKED_CALLS = {
+    "Save", "SaveAs", "SaveAs2", "SaveAs3", "Close", "Quit", "SendMail",
+    "SendForReview", "SendFax", "MailEnvelope", "PrintOut", "Run",
+    "FollowHyperlink", "Merge",
+}
 # Property sets that change an EXISTING item immediately, without a Save.
 BLOCKED_SETS = {"UnRead", "FlagRequest", "FlagStatus", "Categories"}
 
@@ -112,15 +122,26 @@ class _Guarded:
     which send, save, delete or move. Everything it returns is wrapped too, so
     an item reached through a folder is as guarded as one from a helper."""
 
-    __slots__ = ("_o",)
+    __slots__ = ("_o", "_word")
 
     def __init__(self, obj):
         object.__setattr__(self, "_o", obj)
+        object.__setattr__(self, "_word", None)
+
+    def _is_word(self):
+        word = object.__getattribute__(self, "_word")
+        if word is None:
+            word = ai_mark._typelib(object.__getattribute__(self, "_o")) == "Word"
+            object.__setattr__(self, "_word", word)
+        return word
 
     def __getattr__(self, name):
-        if name in BLOCKED_CALLS:
-            raise OfficeError(f"refused: Outlook .{name}() is the user's call",
-                              _BLOCK_HINT)
+        if name in BLOCKED_CALLS or name in WORD_BLOCKED_CALLS:
+            word = self._is_word()
+            if name in (WORD_BLOCKED_CALLS if word else BLOCKED_CALLS):
+                raise OfficeError(
+                    f"refused: {'the editor' if word else 'Outlook'} .{name}() "
+                    "is the user's call", _BLOCK_HINT)
         target = object.__getattribute__(self, "_o")
         if name == "Add" and "folders" in type(target).__name__.lower():
             raise OfficeError("refused: creating a mail folder changes the "
@@ -169,9 +190,10 @@ class _Composed(dict):
     the guarded Outlook item behind it for everything else: m.Subject,
     m.Attachments, add_attachment(m, ...), and a refused m.Send()."""
 
-    def __init__(self, guarded):
-        super().__init__(readback(guarded))
+    def __init__(self, guarded, chars=300):
+        super().__init__(readback(guarded, chars=chars))
         object.__setattr__(self, "_item", guarded)
+        object.__setattr__(self, "_chars", chars)
 
     def __getattr__(self, name):
         if name.startswith("__"):
@@ -184,7 +206,8 @@ class _Composed(dict):
     def __repr__(self):
         try:
             import json
-            return json.dumps(readback(self), ensure_ascii=False, default=str)
+            return json.dumps(readback(self, chars=object.__getattribute__(self, "_chars")),
+                              ensure_ascii=False, default=str)
         except Exception:
             return dict.__repr__(self)
 
@@ -492,23 +515,38 @@ def open_item(entry_id):
     return _Guarded(_raw_ns().GetItemFromID(entry_id))
 
 
-def current_mail():
-    """What the user is looking at: the open item window, else the first
-    selected item in the main window. Guarded. None if nothing."""
+def current_mail(max_chars=300):
+    """What the user is looking at: the open item window (a mail, or a
+    meeting being composed), else the first selected item in the main
+    window. None if nothing.
+
+    Like new_mail's answer it is both: a dict with the readback (subject,
+    recipients, times, text_start — the first `max_chars` characters of the
+    text) and the guarded item itself (c.Body, c.GetInspector.WordEditor).
+    Models used it both ways — c.get("subject") and c.Body — and
+    current_mail(max_chars=...) raised a TypeError."""
     app = _raw_app()
+    item = None
     try:
         inspector = app.ActiveInspector()
         if inspector is not None:
-            return _Guarded(inspector.CurrentItem)
+            item = inspector.CurrentItem
     except Exception:
         pass
+    if item is None:
+        try:
+            explorer = app.ActiveExplorer()
+            if explorer is not None and explorer.Selection.Count:
+                item = explorer.Selection(1)
+        except Exception:
+            pass
+    if item is None:
+        return None
+    guarded = _Guarded(item)
     try:
-        explorer = app.ActiveExplorer()
-        if explorer is not None and explorer.Selection.Count:
-            return _Guarded(explorer.Selection(1))
+        return _Composed(guarded, chars=max_chars)
     except Exception:
-        pass
-    return None
+        return guarded                              # an item readback cannot read
 
 
 def _text_to_html(text):
@@ -522,14 +560,14 @@ _FONT = 'font-family:Aptos,Calibri,Arial,sans-serif;font-size:11pt'
 
 
 def _fragment(body=None, html=None):
-    """The inserted text as one <div>. With AI-text marking on, the div also
-    carries the mark; Outlook's editor applies it to every paragraph, list
-    item and run inside (checked against a live draft)."""
+    """The inserted text as one <div>. With AI-text marking on, every piece
+    of text inside carries the highlight (ai_mark.mark_html)."""
     if html is None and body is None:
         return ""
     inner = html if html is not None else _text_to_html(body)
-    style = _FONT + (";" + ai_mark.css() if ai_mark.enabled() else "")
-    return f'<div style="{style}">{inner}</div>'
+    if ai_mark.enabled():
+        inner = ai_mark.mark_html(inner)
+    return f'<div style="{_FONT}">{inner}</div>'
 
 
 def _insert_top(raw_item, fragment):
@@ -706,13 +744,16 @@ def new_appointment(subject, start, end=None, minutes=60, location=None,
         # Outlook writes an invited room into Location itself; setting it as
         # well showed the room twice ("Aspen; Aspen"), so only fill a gap.
         raw.Location = "; ".join(x for x in (raw.Location, room_row["name"]) if x)
-    description = None
-    if html is not None:
-        description = _write_description(raw, html, displayed=display)
+    # Teams first: the add-in rewrites the whole body when it adds the join
+    # block, which dropped a link written before it and turned the mark into
+    # a plain underline. Text written afterwards goes above the block intact.
     teams_note = None
     if teams:
         teams_note = _add_teams(raw) if display else (
             "not added: the item was not displayed (display=False)")
+    description = None
+    if html is not None:
+        description = _write_description(raw, html, displayed=display)
     out = _Composed(_Guarded(raw))
     if description:
         out["description"] = description
@@ -865,8 +906,7 @@ def _blocks_to_word(doc, blocks):
         if href:
             doc.Hyperlinks.Add(doc.Range(a, b), href)
     if ai_mark.enabled():
-        # after the links, whose own style would otherwise replace the mark
-        ai_mark.mark_word(doc.Range(0, doc.Content.End - tail))
+        ai_mark.mark_outlook(doc.Range(0, doc.Content.End - tail))
 
 
 # ------------------------------------------------------------------ Teams ---
