@@ -628,14 +628,16 @@ def new_mail(to=None, subject="", body=None, html=None, cc=None, bcc=None,
 
 
 def reply(item=None, body=None, html=None, reply_all=True, attachments=(),
-          display=True, entry_id=None):
+          display=True, entry_id=None, cc=None, bcc=None):
     """Reply to `item` — an entry_id (also as entry_id=), a find_mail row or a
     guarded item — on its thread, to everyone on it by default (reply_all=
     False answers the sender alone). The quoted original and the signature
     are kept; the new text goes on top. Use this, not new_mail, to answer a
-    message. The draft opens for the user, who can still drop a recipient."""
+    message. cc=/bcc= add people next to the thread's own recipients. The
+    draft opens for the user, who can still drop a recipient."""
     raw_src = _source_item(item, entry_id)
     raw = raw_src.ReplyAll() if reply_all else raw_src.Reply()
+    _add_recipients(raw, cc=cc, bcc=bcc)
     if display:
         raw.Display(False)
     _insert_top(raw, _fragment(body, html))
@@ -644,10 +646,10 @@ def reply(item=None, body=None, html=None, reply_all=True, attachments=(),
 
 
 def forward(item=None, to=None, body=None, html=None, attachments=(), display=True,
-            entry_id=None):
+            entry_id=None, cc=None, bcc=None):
     raw_src = _source_item(item, entry_id)
     raw = raw_src.Forward()
-    _recipients(raw, to)
+    _recipients(raw, to, cc, bcc)
     if display:
         raw.Display(False)
     _insert_top(raw, _fragment(body, html))
@@ -658,6 +660,70 @@ def forward(item=None, to=None, body=None, html=None, attachments=(), display=Tr
 def add_attachment(item, path):
     _attach(_unwrap(item), [path])
     return [a.FileName for a in _unwrap(item).Attachments]
+
+
+_RECIPIENT_TYPES = (("to", 1), ("cc", 2), ("bcc", 3))   # olTo/olCC/olBCC; meeting: required/optional
+
+
+def _split_names(value):
+    """"A; B", ["A", "B"] or "A" -> ["A", "B"]: Outlook's own separator works too."""
+    names = []
+    for entry in _as_list(value):
+        names += [n.strip() for n in re.split(r"[;\n]", str(entry)) if n.strip()]
+    return names
+
+
+def _add_recipients(raw, to=None, cc=None, bcc=None):
+    """Add recipients next to the ones already there (never replace them)."""
+    if raw.Class == CLASS_APPOINTMENT and bcc:
+        raise OfficeError("a meeting has no BCC",
+                          "use cc= for optional attendees, or ask the user")
+    have = set()
+    for r in _recipients_readback(raw):
+        have.update(str(v).strip().lower() for v in (r["name"], r["email"]) if v)
+    before = raw.Recipients.Count
+    for (kind, olkind), value in zip(_RECIPIENT_TYPES, (to, cc, bcc)):
+        for name in _split_names(value):
+            if name.lower() in have:
+                continue
+            raw.Recipients.Add(name).Type = olkind
+            have.add(name.lower())
+    try:
+        raw.Recipients.ResolveAll()
+    except Exception:
+        pass
+    # "Jane Doe" may resolve to "Dr Jane Doe", who is already on it: drop the
+    # new copy, keyed on the resolved address.
+    readback_rows = _recipients_readback(raw)
+    seen = set()
+    for i, row in enumerate(readback_rows, start=1):
+        key = str(row["email"] or row["name"]).strip().lower()
+        if key in seen and i > before:
+            row["_drop"] = True
+        seen.add(key)
+    for i in range(len(readback_rows), before, -1):
+        if readback_rows[i - 1].get("_drop"):
+            raw.Recipients.Remove(i)
+
+
+def add_recipients(item=None, to=None, cc=None, bcc=None):
+    """Add To, CC or BCC to a mail that is already composed: the one new_mail,
+    reply or forward returned, or — with no item — the one open on screen
+    (current_mail()). The recipients already on it stay; a name or address
+    already there is not added twice. Names resolve through the address book,
+    as in new_mail. On a meeting, to= adds required and cc= optional
+    attendees. Returns the readback: check `unresolved`.
+
+    The user asked "put X on CC" after the draft opened: one call,
+    add_recipients(cc="X"), not Recipients.Add by hand."""
+    if item is None:
+        item = current_mail()
+        if item is None:
+            raise OfficeError("no mail is open or selected in Outlook",
+                              "pass the item new_mail/reply/forward returned")
+    raw = _unwrap(item)
+    _add_recipients(raw, to, cc, bcc)
+    return _Composed(_Guarded(raw))
 
 
 # -------------------------------------------------------------- calendar ---

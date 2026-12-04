@@ -31,6 +31,17 @@ class FakeRecipients:
     def ResolveAll(self):
         return True
 
+    ALIASES = {"Johnny": "john.smith@example.org"}       # resolves like the address book would
+
+    def Add(self, name):
+        address = self.ALIASES.get(name) or (
+            name if "@" in name else name.lower().replace(" ", ".") + "@example.org")
+        self.items.append(FakeRecipient(name, address))
+        return self.items[-1]
+
+    def Remove(self, i):
+        del self.items[i - 1]
+
 
 class FakeAttachments(list):
     def Add(self, path):
@@ -125,6 +136,44 @@ def test_forward_and_attach_accept_the_composed_result(outlook_app, tmp_path):
     annex.write_text("x", encoding="utf-8")
     assert outlook.add_attachment(f, str(annex)) == ["annex.txt"]
     assert outlook.readback(f)["attachments"] == ["annex.txt"]
+
+
+def test_add_recipients_to_the_open_draft(outlook_app, monkeypatch):
+    m = outlook.new_mail(to="jane.doe@example.org", subject="Report")
+    monkeypatch.setattr(outlook, "current_mail", lambda max_chars=300: m)
+    r = outlook.add_recipients(cc="John Smith; Mary Major", bcc=["boss@example.org"])
+    kinds = [(x["type"], x["email"]) for x in r["recipients"]]
+    assert kinds[-3:] == [("cc", "john.smith@example.org"), ("cc", "mary.major@example.org"),
+                          ("bcc", "boss@example.org")]
+    again = outlook.add_recipients(m, cc="John Smith")          # already there: not twice
+    assert len(again["recipients"]) == len(r["recipients"])
+    # another spelling that resolves to an address already on it: dropped after resolving
+    again = outlook.add_recipients(m, cc="john.smith@example.org ")
+    assert len(again["recipients"]) == len(r["recipients"])
+    again = outlook.add_recipients(m, cc="MARY.MAJOR@example.org")  # by address, any case
+    assert len(again["recipients"]) == len(r["recipients"])
+    again = outlook.add_recipients(m, cc="Johnny")              # resolves to John Smith
+    assert len(again["recipients"]) == len(r["recipients"])
+    with pytest.raises(office.OfficeError):
+        again.Send()                                            # still the guarded draft
+
+
+def test_add_recipients_without_an_open_mail_says_how(outlook_app, monkeypatch):
+    monkeypatch.setattr(outlook, "current_mail", lambda max_chars=300: None)
+    with pytest.raises(office.OfficeError) as err:
+        outlook.add_recipients(cc="John Smith")
+    assert "new_mail" in err.value.hint
+
+
+def test_reply_and_forward_take_cc(outlook_app):
+    r = outlook.reply("ID-1", body="Thanks.", cc="Mary Major")
+    assert [x["type"] for x in r["recipients"]] == ["to", "to", "cc"]
+    f = outlook.forward(entry_id="ID-1", to="x@example.org", cc="Mary Major", body="FYI.")
+    assert f.CC == "Mary Major"
+
+
+def test_add_recipients_is_in_the_exec_namespace():
+    assert "add_recipients" in office.OUTLOOK_HELPERS
 
 
 def test_summary_has_read_and_unread(outlook_app):
