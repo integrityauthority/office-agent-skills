@@ -277,35 +277,13 @@ def test_excel_marks_written_cells_of_watched_books_only(monkeypatch):
 # ---------------------------------------------------------------- Outlook ---
 
 def test_outlook_fragment_carries_the_mark_only_when_on(monkeypatch):
-    assert "mso-highlight" not in outlook._fragment(body="Hello")
+    assert "text-underline" not in outlook._fragment(body="Hello")
     switch_on(monkeypatch)
     fragment = outlook._fragment(body="Hello\n\nSecond paragraph")
+    assert "text-underline:thick" in fragment and "#0F9ED5" in fragment
     assert fragment.count("<div") == 1                     # one div around it all
-    assert fragment.count('<span style="background:aqua;mso-highlight:aqua">') == 2
-    # Outlook's dark editor drew every underline twice (2026-12-02, 2026-12-04).
-    assert "underline" not in fragment
-
-
-def test_highlight_is_the_nearest_light_palette_colour(monkeypatch):
-    assert ai_mark.highlight() == (3, "aqua")              # #0F9ED5 -> turquoise
-    monkeypatch.setenv("OFFICE_LIVE_MARK_COLOR", "#F5D000")
-    assert ai_mark.highlight() == (7, "yellow")
-    monkeypatch.setenv("OFFICE_LIVE_MARK_COLOR", "#2E8B57")
-    assert ai_mark.highlight() == (4, "lime")
-
-
-def test_mark_html_wraps_text_and_keeps_markup():
-    html = ('<style>div > p {color: red}</style><p>Dear <b>Jane</b>,</p>\n'
-            '<p>See <a href="https://example.org/a?b=1&amp;c=2">the deck</a> &amp; notes'
-            '<br/></p><!-- keep -->')
-    out = ai_mark.mark_html(html)
-    span = '<span style="background:aqua;mso-highlight:aqua">'
-    assert out.startswith("<style>div > p {color: red}</style>")   # CSS untouched
-    assert f"<p>{span}Dear </span><b>{span}Jane</span></b>{span},</span></p>" in out
-    assert f'<a href="https://example.org/a?b=1&amp;c=2">{span}the deck</span></a>' in out
-    assert f"{span} &amp; notes</span><br/>" in out
-    assert "</p>\n<p>" in out                              # whitespace between tags as is
-    assert out.endswith("<!-- keep -->")
+    # text-decoration-color made Outlook draw a second, thin line (2026-12-02).
+    assert "text-decoration-color" not in fragment
 
 
 # ------------------------------------------------------------------ reach ---
@@ -390,10 +368,10 @@ def test_an_items_word_editor_may_find_but_not_save(monkeypatch):
         outlook._Guarded(Editable()).Execute()             # an Outlook object: still refused
 
 
-def test_mark_by_hand_on_an_outlook_range_highlights():
-    rng = type("R", (), {"HighlightColorIndex": 0})()
+def test_mark_by_hand_on_an_outlook_range_underlines_the_raw_range():
+    rng = Range("text")
     assert ai_mark.mark(outlook._Guarded(rng)) == "outlook"
-    assert rng.HighlightColorIndex == 3
+    assert (rng.Font.Underline, rng.Font.UnderlineColor) == (6, BLUE)
 
 
 # ----------------------------------------------------------------- by hand ---
