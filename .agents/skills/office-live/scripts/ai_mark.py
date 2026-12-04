@@ -372,14 +372,73 @@ def _reset():
 # ------------------------------------------------------------------- Word ---
 
 def _revisions(doc):
+    """The document's revisions, in document order.
+
+    Read through the collection's enumerator over raw IDispatch when it can
+    be: Revisions.Item(i) walks the list from the start every time, so a loop
+    over it is quadratic — 31.8 s for 151 revisions against 0.8 s enumerated
+    (measured). A report written with tracking on has hundreds, and the loop
+    ran before and after every call: about 70 s a call in a live session."""
+    ole = getattr(doc, "_oleobj_", None)
+    if ole is not None:
+        try:
+            return _revisions_raw(ole)
+        except Exception:
+            pass
     revs = doc.Revisions
     return [revs.Item(i) for i in range(1, revs.Count + 1)]
+
+
+def _revisions_raw(doc_ole):
+    import pythoncom
+    revs = _get(doc_ole, "doc", "Revisions")
+    enum = revs.InvokeTypes(-4, 0, pythoncom.DISPATCH_PROPERTYGET | pythoncom.DISPATCH_METHOD,
+                            (13, 10), ())                # _NewEnum
+    enum = enum.QueryInterface(pythoncom.IID_IEnumVARIANT)
+    out = []
+    while True:
+        chunk = enum.Next(64)
+        if not chunk:
+            return out
+        out.extend(_RawRevision(r) for r in chunk)
+
+
+class _RawRevision:
+    """A Word Revision read over raw IDispatch (see _revisions)."""
+    __slots__ = ("ole",)
+
+    def __init__(self, ole):
+        self.ole = ole
+
+    @property
+    def Type(self):
+        return _get(self.ole, "rev", "Type")
+
+    @property
+    def Author(self):
+        return _get(self.ole, "rev", "Author")
+
+    @property
+    def Date(self):
+        return _get(self.ole, "rev", "Date")
+
+    @property
+    def Range(self):
+        import win32com.client
+        return win32com.client.Dispatch(_get(self.ole, "rev", "Range"))
+
+    def text(self):
+        return _get(_get(self.ole, "rev", "Range"), "rng", "Text")
+
+    def Accept(self):
+        _get(self.ole, "rev", "Accept")
 
 
 def _rev_key(rev):
     # The revision time has whole minutes only, so it cannot tell this call's
     # changes from the user's of a minute ago: compare the sets instead.
-    return (int(rev.Type), str(rev.Author), str(rev.Date), rev.Range.Text or "")
+    text = rev.text() if isinstance(rev, _RawRevision) else rev.Range.Text
+    return (int(rev.Type), str(rev.Author), str(rev.Date), text or "")
 
 
 def _end_word(state) -> int:
