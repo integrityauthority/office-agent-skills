@@ -76,7 +76,14 @@ BLOCKED_CALLS = {
 WORD_BLOCKED_CALLS = {
     "Save", "SaveAs", "SaveAs2", "SaveAs3", "Close", "Quit", "SendMail",
     "SendForReview", "SendFax", "MailEnvelope", "PrintOut", "Run",
-    "FollowHyperlink", "Merge",
+    "FollowHyperlink", "Merge", "InsertFile",
+}
+# Why a call is refused, where the generic hint would not say what to do.
+_REFUSED_BECAUSE = {
+    "InsertFile": ("refused: Range.InsertFile in a mail editor puts the file on the "
+                   "draft as an attachment (or inserts nothing)",
+                   "insert text, HTML or a table with insert_content(m, html=..., "
+                   "table=[[...]], after='a phrase of the paragraph before')"),
 }
 # Property sets that change an EXISTING item immediately, without a Save.
 BLOCKED_SETS = {"UnRead", "FlagRequest", "FlagStatus", "Categories"}
@@ -139,6 +146,8 @@ class _Guarded:
         if name in BLOCKED_CALLS or name in WORD_BLOCKED_CALLS:
             word = self._is_word()
             if name in (WORD_BLOCKED_CALLS if word else BLOCKED_CALLS):
+                if name in _REFUSED_BECAUSE:
+                    raise OfficeError(*_REFUSED_BECAUSE[name])
                 raise OfficeError(
                     f"refused: {'the editor' if word else 'Outlook'} .{name}() "
                     "is the user's call", _BLOCK_HINT)
@@ -156,8 +165,17 @@ class _Guarded:
 
     def __call__(self, *args, **kwargs):
         target = object.__getattribute__(self, "_o")
-        return _wrap(target(*[_unwrap(a) for a in args],
-                            **{k: _unwrap(v) for k, v in kwargs.items()}))
+        args = [_unwrap(a) for a in args]
+        kwargs = {k: _unwrap(v) for k, v in kwargs.items()}
+        if not callable(target):
+            # Written the way COM is usually written, and meant that way:
+            # Inspectors(1) is Inspectors.Item(1), and item.GetInspector() is
+            # the property GetInspector (early-bound classes have no __call__).
+            if args and hasattr(target, "Item"):
+                return _wrap(target.Item(*args, **kwargs))
+            if not args and not kwargs:
+                return self
+        return _wrap(target(*args, **kwargs))
 
     def __iter__(self):
         for item in object.__getattribute__(self, "_o"):
@@ -885,6 +903,7 @@ def _html_blocks(html):
                     lists.append(tag)
                 if tag[:1] == "h" and tag[1:].isdigit():
                     style["b"] += 1
+                    current["h"] = int(tag[1:])
             elif tag == "li":
                 new_block(lists[-1] if lists else "ul")
             elif tag == "br":
@@ -934,14 +953,22 @@ def _html_blocks(html):
     return [b for b in blocks if "".join(r[0] for r in b["runs"]).strip()]
 
 
-def _blocks_to_word(doc, blocks):
-    """Write the blocks at the top of a Word document (an Outlook item's
-    editor), then format by offset. Ends with a paragraph mark, so whatever
-    the editor held (the signature, a Teams block) stays below, untouched."""
+def _blocks_to_word(doc, blocks, at=0, mark=None, styles=False):
+    """Write the blocks into a Word document (an Outlook item's editor) at
+    character position `at` (default: the top), then format by offset. Ends
+    with a paragraph mark, so whatever followed (the signature, a Teams block,
+    the rest of the document) stays below, untouched. Returns the position
+    just after the inserted text.
+
+    mark    put the AI mark on the inserted text (default: when marking is on)
+    styles  give the paragraphs Word styles: Heading n for <hn>, Normal for the
+            rest, so text inserted above a heading does not become one"""
     text = "".join("".join(r[0] for r in b["runs"]) + "\r" for b in blocks)
-    doc.Range(0, 0).InsertBefore(text)
-    tail = doc.Content.End - len(text)                     # what was there before
-    runs, lists, pos = [], [], 0
+    if not text:
+        return at
+    doc.Range(at, at).InsertBefore(text)
+    end = at + len(text)
+    runs, lists, heads, pos = [], [], [], at
     for block in blocks:
         start = pos
         for t, fmt, href in block["runs"]:
@@ -949,12 +976,18 @@ def _blocks_to_word(doc, blocks):
                 runs.append((pos, pos + len(t), fmt, href))
             pos += len(t)
         pos += 1                                           # the paragraph mark
+        heads.append((block.get("h"), start, pos))
         # consecutive list paragraphs of one kind become one list
         if block["list"] and lists and lists[-1][0] == block["list"] \
                 and lists[-1][2] == start:
             lists[-1] = (block["list"], lists[-1][1], pos)
         elif block["list"]:
             lists.append((block["list"], start, pos))
+    if styles:
+        doc.Range(at, end).Style = -1                      # wdStyleNormal
+        for level, a, b in heads:
+            if level:
+                doc.Range(a, b).Style = -1 - min(level, 9)  # wdStyleHeading1 = -2
     # Lists and fonts add no characters; a hyperlink does (its field code),
     # so links go last and back to front, keeping every offset valid.
     for kind, a, b in lists:
@@ -968,11 +1001,16 @@ def _blocks_to_word(doc, blocks):
             rng.Font.Italic = True
         if "u" in fmt:
             rng.Font.Underline = 1
+    growth = 0
     for a, b, _, href in sorted(runs, key=lambda r: -r[0]):
         if href:
+            before = doc.Content.End
             doc.Hyperlinks.Add(doc.Range(a, b), href)
-    if ai_mark.enabled():
-        ai_mark.mark_outlook(doc.Range(0, doc.Content.End - tail))
+            growth += doc.Content.End - before
+    end += growth
+    if ai_mark.enabled() if mark is None else mark:
+        ai_mark.mark_outlook(doc.Range(at, end))
+    return end
 
 
 # ------------------------------------------------------------------ Teams ---

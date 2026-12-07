@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.7.7"
+  version: "2.8.0"
   author: Integritás Hatóság
 ---
 
@@ -241,6 +241,43 @@ print(before["sha"] != after["sha"], before["revisions"], after["revisions"])
 hash, the tail). Two probes that compare equal prove **nothing changed** — this
 is how you catch a COM call that returns `True` and does nothing. Works on all
 three apps.
+
+### Editing what is already there: insert_content, remove_content, edit_table
+
+The user asks for a change to something that exists — "put the numbers in the
+mail as a table", "add a risks section before Methodology", "drop the second
+point", "the 2021 figure is 3 197". Three helpers do it in every app, on a
+Word document, an open Outlook draft or meeting (what `new_mail`, `reply`,
+`forward` or `current_mail()` gave, or `None` for the one on screen), a
+PowerPoint presentation or slide, an Excel workbook or sheet. The place is
+named by a phrase of its text (case and accents ignored), never by counting
+paragraphs; each answers with the text around the change, so no second call
+is needed to check it.
+
+```python
+m = current_mail()                                   # or the m new_mail returned
+insert_content(m, table=[["Mutató", "Érték"], ["Eljárások", 25276]],
+               after="összefoglaltam")               # a real table, under that paragraph
+insert_content(doc, html="<h2>Kockázatok</h2><ul><li>túlárazás</li></ul>",
+               before="Módszertan")                  # Word: a Heading 2 and a list
+insert_content(doc, text="Záró mondat.")             # the end (in a mail: above the signature)
+insert_content(pres, text="Új pont", after="Első pont")   # PowerPoint: the next bullet
+insert_content(pres, table=rows, slide=2)            # a table shape on slide 2
+insert_content(wb, table=rows, sheet="Összesítő")    # Excel: below the data, header bold
+edit_table(doc, table="Mutató", cells={(2, 2): 25277}, add_rows=[["Év", 2021]])
+remove_content(m, contains="alsó becslés")           # that paragraph; what="row"|"table"
+```
+
+`text=` is plain text (paragraphs on blank lines), `html=` simple HTML
+(headings, bold, italic, links, lists, `<table>`), `table=` rows with the
+header first (or a list of dicts). Numbers in tables are written the
+Hungarian way (`25 276`) and right-aligned. In Word the change is a tracked
+revision like every other edit; in a mail it gets the AI mark.
+
+In an Outlook draft never use `Range.InsertFile` (it is refused: it puts the
+file on the draft as an attachment) or rebuild `HTMLBody` by hand (it resets
+the editor): `insert_content` keeps the signature, the recipients and the
+attachments as they are.
 
 ### Bulk edits: one call, all containers, all three apps
 
@@ -736,6 +773,8 @@ connection warm for the whole session, so the attach cost is paid once.
 | Command hangs | modal dialog open in Office | Ask the user to dismiss it. Do not retry blindly. |
 | `Office rejected the call` | app busy mid-operation | Wait, retry once, then tell the user. |
 | Stale COM errors after reopening Office | the kernel holds dead refs | `office_reset()`. |
+| `too many values to unpack (expected 2)` | `app, m = new_mail(...)` | Mail helpers return one object: `m = new_mail(...)`. Only `attach`/`new_doc`/`open_doc` return a pair. |
+| `can not be converted to a COM object` | a string or the `(app, doc)` pair where Office wants an object | `ws.Range("A1:B5")`, not `"A1:B5"`; `doc`, not the pair. |
 | `never been saved to disk` | `backup()` on an untitled document | Nothing to back up. Make the edit and say it is still unsaved. |
 | A command-line answer carries `prefer` | you called `office.py` through `terminal` inside Hermes | Switch to `office_exec`; the same code runs there unchanged. |
 

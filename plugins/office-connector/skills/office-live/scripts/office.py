@@ -645,6 +645,23 @@ FIND_TEXT_LIMIT = 255
 _WD_REVISION_DELETE = 2
 
 
+def text_index(text):
+    """For each character position of a Word range, its index in Range.Text.
+
+    They differ inside tables: the end-of-cell and end-of-row mark is one
+    position in the document but two characters ("\\r\\x07") in Range.Text, so
+    a revision's offsets landed one character further left per cell — the
+    accepted text came out garbled and replace_all reported an edit that had
+    worked as incomplete. The list has one entry more than there are
+    positions: the end."""
+    index, i = [], 0
+    while i < len(text):
+        index.append(i)
+        i += 2 if text[i] == "\r" and text[i + 1:i + 2] == "\x07" else 1
+    index.append(len(text))
+    return index
+
+
 def final_text(rng):
     """The story's text as it will read once all revisions are ACCEPTED.
 
@@ -668,15 +685,32 @@ def final_text(rng):
         return text
     if not cuts:
         return text
+    index = text_index(text)
     kept, pos = [], 0
     for a, b in sorted(cuts):
-        a = max(0, min(len(text), a))
-        b = max(0, min(len(text), b))
+        a = index[max(0, min(len(index) - 1, a))]
+        b = index[max(0, min(len(index) - 1, b))]
         if a > pos:
             kept.append(text[pos:a])
         pos = max(pos, b)
     kept.append(text[pos:])
     return "".join(kept)
+
+
+def editable(doc):
+    """The document behind what a model passes: the (app, doc) pair new_doc
+    and attach return, or an Outlook draft (its editor, a Word document)."""
+    if isinstance(doc, tuple) and len(doc) == 2:
+        doc = doc[1]
+    if doc_kind(doc) == "unknown":
+        try:
+            import edit
+            target = edit.resolve(doc)
+            if target.kind == "mail":
+                return target.doc
+        except Exception:
+            pass
+    return doc
 
 
 def doc_kind(doc):
@@ -986,6 +1020,7 @@ def replace_all(doc, pairs, match_case=True):
     `complete` is never True while the old text is still visible, which is the
     guarantee raw before/after counting could not give under Track Changes.
     """
+    doc = editable(doc)
     kind = doc_kind(doc)
     if kind == "unknown":
         raise OfficeError("replace_all does not know this document type",
@@ -1576,6 +1611,8 @@ def _seed(ns):
                "mark_ai": ai_mark.mark})
     import outlook
     ns.update({name: getattr(outlook, name) for name in OUTLOOK_HELPERS})
+    import edit
+    ns.update({name: getattr(edit, name) for name in edit.HELPERS})
     # The helpers need no import, but models write one anyway, under the
     # plugin's name: `from office_connector import new_doc` failed twice in a
     # row in one chat. Each such name now imports this module.
@@ -1621,6 +1658,18 @@ def exec_hint(e, ns=None):
     if isinstance(e, AttributeError) and text.startswith("'tuple' object"):
         return ("new_doc(), open_doc() and attach() return a pair: "
                 "app, doc = new_doc('word'), then use doc.")
+    if isinstance(e, ValueError) and "values to unpack" in text:
+        return ("new_mail, reply, forward, current_mail and add_recipients return ONE "
+                "object, the item with its readback: m = new_mail(...). Only attach, "
+                "new_doc and open_doc return a pair (app, doc).")
+    if "can not be converted to a COM object" in text:
+        return ("an Office method got a Python value where it needs an Office object: "
+                "pass ws.Range('A1:B5') rather than the string 'A1:B5', and doc rather "
+                "than the (app, doc) pair.")
+    if "-2147352565" in text or "Invalid index" in text:
+        return ("an index Office does not have: Office collections count from 1 "
+                "(Worksheets(1), Slides(1), Tables(1) is the first), or use the name, "
+                "e.g. Worksheets('Összesítő'). Check .Count first.")
     if "requested member of the collection does not exist" in text:
         return ("an index past the end of a collection: Office counts from 1 "
                 "and only what exists (check .Count first). In a new Word "
@@ -1645,6 +1694,9 @@ def __getattr__(name):
     if name in OUTLOOK_HELPERS:
         import outlook
         return getattr(outlook, name)
+    if name in ("insert_content", "remove_content", "edit_table"):
+        import edit
+        return getattr(edit, name)
     raise AttributeError(f"module 'office' has no attribute {name!r}")
 
 
