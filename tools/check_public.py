@@ -57,6 +57,10 @@ ALLOWED_GUIDS = {
     # Microsoft Graph Command Line Tools: Microsoft's own public client id,
     # documented and used by every Graph PowerShell user.
     "14d82eec-204b-4c2f-b7e8-296a70dab67e",
+    # Windows UI Automation: CLSID_CUIAutomation and IID_IUIAutomation, from the
+    # Windows SDK header UIAutomationClient.h (desktop-live's uia.py).
+    "ff48dba4-60ef-4201-aa87-54103eef594e",
+    "30cbe57d-d9d0-452a-ab13-7ac5ac4825ee",
 }
 
 # Placeholders the docs use on purpose.
