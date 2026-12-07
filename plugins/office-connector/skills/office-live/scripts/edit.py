@@ -42,7 +42,6 @@ import ai_mark
 from office import OfficeError, doc_kind, final_text
 
 WD_STYLE_NORMAL = -1
-WD_WITHIN_TABLE = 12
 WD_AUTOFIT_CONTENT = 1
 WD_SEPARATE_BY_TABS = 1
 XL_PART, XL_VALUES = 2, -4163
@@ -212,6 +211,16 @@ def _numeric(text: str) -> bool:
 
 # ------------------------------------------------------------ Word / mail ---
 
+def _in_table(rng) -> bool:
+    """Whether rng is inside a table. Not Range.Information(wdWithInTable):
+    that asks the layout, and in Outlook's mail editor a layout query can
+    spin the whole of Outlook."""
+    try:
+        return rng.Tables.Count > 0
+    except Exception:
+        return False
+
+
 def _word_find(doc, needle, start=0):
     """The range of the first match of needle at or after start, or None.
     Word's own Find (case ignored), then an accent-insensitive scan."""
@@ -244,7 +253,7 @@ def _anchor_word(t: Target, after, before, where):
             raise OfficeError(f"no paragraph contains {needle!r}",
                               "read the text first (doc.Content.Text, or m.Body for a mail) "
                               "and give a phrase that is there")
-        if rng.Information(WD_WITHIN_TABLE):
+        if _in_table(rng):
             span = rng.Tables(1).Range
         else:
             span = rng.Paragraphs(1).Range
@@ -278,8 +287,10 @@ def _anchor_word(t: Target, after, before, where):
     raise OfficeError(f"unknown place {where!r}", "after='phrase', before='phrase', where='start' or 'end'")
 
 
-def _word_table(doc, at, rows, header=True, mark=False):
-    """A real table at position at (the start of a paragraph). Returns its end."""
+def _word_table(doc, at, rows, header=True, mark=False, mail=False):
+    """A real table at position at (the start of a paragraph). Returns its end.
+    In a mail no layout calls (AutoFit, repeated header row): Outlook's
+    editor can hang on them, and a mail has no pages to repeat a header on."""
     ncols = max(len(r) for r in rows)
     lines = ["\t".join(_cell(c) for c in list(r) + [""] * (ncols - len(r))) for r in rows]
     text = "\r".join(lines) + "\r"
@@ -293,7 +304,8 @@ def _word_table(doc, at, rows, header=True, mark=False):
     table.Range.ParagraphFormat.SpaceBefore = 0
     if header:
         table.Rows(1).Range.Font.Bold = True
-        table.Rows(1).HeadingFormat = True
+        if not mail:
+            table.Rows(1).HeadingFormat = True
     body = [list(r) + [""] * (ncols - len(r)) for r in rows[1 if header else 0:]]
     if len(body) <= 80:
         for c in range(ncols):
@@ -301,7 +313,8 @@ def _word_table(doc, at, rows, header=True, mark=False):
             if column and all(_numeric(v) for v in column):
                 for r in range(2 if header else 1, len(rows) + 1):
                     table.Cell(r, c + 1).Range.ParagraphFormat.Alignment = 2   # right
-    table.AutoFitBehavior(WD_AUTOFIT_CONTENT)
+    if not mail:
+        table.AutoFitBehavior(WD_AUTOFIT_CONTENT)
     if mark:
         ai_mark.mark_outlook(table.Range)
     return table.Range.End
@@ -326,7 +339,7 @@ def _insert_word(t: Target, parts, after, before, where):
             pos = outlook._blocks_to_word(doc, value, at=pos, mark=mark, styles=True)
             counts["paragraphs"] += len(value)
         else:
-            pos = _word_table(doc, pos, value, mark=mark)
+            pos = _word_table(doc, pos, value, mark=mark, mail=t.kind == "mail")
             counts["tables"] += 1
     return {"ok": True, "host": t.kind, "where": how, "inserted": counts,
             "now": _around(doc, start, pos)}
@@ -338,7 +351,7 @@ def _remove_word(t: Target, contains, what, every):
         rng = _word_find(doc, contains, start)
         if rng is None:
             break
-        in_table = bool(rng.Information(WD_WITHIN_TABLE))
+        in_table = _in_table(rng)
         if what == "table":
             if not in_table:
                 start = rng.End
@@ -381,7 +394,7 @@ def _word_tables(doc, which):
                               "tables count from 1 in reading order")
         return doc.Tables(which)
     rng = _word_find(doc, which)
-    if rng is None or not rng.Information(WD_WITHIN_TABLE):
+    if rng is None or not _in_table(rng):
         raise OfficeError(f"no table contains {which!r}", f"the document has {count} table(s)")
     return rng.Tables(1)
 

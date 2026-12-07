@@ -107,6 +107,10 @@ def _execute(code) -> dict:
         _seed_namespace()
         return {"ok": True, "result": "namespace reset"}
     import office as _office_mod
+    import snippet_fix
+    # Mistakes with one possible meaning are corrected before anything runs;
+    # the notes tell the model what was changed.
+    code, fixed = snippet_fix.autofix(code, _NS)
     try:
         # The namespace lets ai_mark snapshot only what the snippet can reach.
         _office_mod.begin_exec(code, _NS)
@@ -114,6 +118,8 @@ def _execute(code) -> dict:
         marked = _office_mod.finish_exec(True)
         if marked:
             result["marked"] = marked
+        if fixed:
+            result["fixed"] = fixed
         return result
     except SyntaxError as e:
         try:
@@ -140,10 +146,16 @@ def _execute(code) -> dict:
             _office_mod.finish_exec(False)
         except Exception:
             pass
-        return {"ok": False,
-                "error": f"{type(e).__name__}: {e}",
-                "hint": hint,
-                "traceback": traceback.format_exc(limit=3)}
+        failed = {"ok": False,
+                  "error": f"{type(e).__name__}: {e}",
+                  "hint": hint,
+                  "traceback": traceback.format_exc(limit=3)}
+        example = snippet_fix.example_for(failed["error"], hint)
+        if example:
+            failed["example"] = example
+        if fixed:
+            failed["fixed"] = fixed
+        return failed
 
 
 def _com_worker():

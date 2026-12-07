@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.8.0"
+  version: "2.8.1"
   author: Integritás Hatóság
 ---
 
@@ -71,6 +71,17 @@ Through `tool_call`, `calls` is an array of objects and `arguments` an object:
 `{"calls": [{"name": "office_exec", "arguments": {"code": "..."}}]}`. Do not
 send either as a string with JSON in it. The extra layer of escaping is where
 calls break: a stray `}` or a `\xe9` makes the whole call invalid.
+
+**What comes back.** `{"ok": true, "result": ..., "stdout": ...}`. A failure
+carries `error`, `hint` and, for the common slips, `example`: a runnable
+sample of the right call. Adapt the sample; do not resend the line that
+failed. Slips that have only one possible meaning are corrected before the
+snippet runs, and the result's `fixed` lists each correction: write that form
+next time. They are `app, m = new_mail(...)` (one object: `m = new_mail(...)`),
+`new_excel()` (`new_doc('excel')`), `Worksheets(0)` (Office counts from 1),
+`.Count()` (a property), a near-miss of a helper's name, and importing a
+helper that is already defined. `doc = new_doc('word')` without unpacking
+works too: the pair answers as the document.
 
 ## Text encoding
 

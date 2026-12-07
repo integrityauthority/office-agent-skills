@@ -116,6 +116,29 @@ def fail(error, hint=""):
     emit({"ok": False, "error": str(error), "hint": hint}, 1)
 
 
+class Pair(tuple):
+    """(app, doc), as attach, new_doc and open_doc return it, that also
+    answers as the document. `app, doc = new_doc("word")` unpacks as always;
+    `doc = new_doc("word"); doc.Content` - a common slip, an AttributeError
+    on a tuple until now - reaches the document as well."""
+    __slots__ = ()
+
+    def __new__(cls, app, doc):
+        return super().__new__(cls, (app, doc))
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        doc = tuple.__getitem__(self, 1)
+        if doc is None:
+            raise OfficeError("no document is open in this application",
+                              "open one: app, doc = open_doc(host, path), or new_doc(host)")
+        return getattr(doc, name)
+
+    def __setattr__(self, name, value):
+        setattr(tuple.__getitem__(self, 1), name, value)
+
+
 def attach(host, name=None, launch=False):
     """Library entry point. Returns (app, doc) for 'word'/'excel'/'ppt'.
 
@@ -140,7 +163,7 @@ def attach(host, name=None, launch=False):
     app = get_app(host, launch=launch)
     doc = pick(app, host, name)
     ai_mark.see(host, doc)
-    return app, doc
+    return Pair(app, doc)
 
 
 def _pywin32_paths():
@@ -407,7 +430,7 @@ def open_doc(host, path, visible=True, launch=False):
         _show_app(app)
     _OWNED.add(_doc_key(doc))
     ai_mark.see(host, doc)
-    return app, doc
+    return Pair(app, doc)
 
 
 def _unsaved(doc):
@@ -476,7 +499,7 @@ def new_doc(host, visible=True, launch=False, fresh=False):
                 _show_app(app)
                 _set_window_visible(existing, True)
             ai_mark.see(host, existing)
-            return app, existing
+            return Pair(app, existing)
         if key:
             _UNFINISHED.pop(host, None)
     coll = collection(app, host)
@@ -493,7 +516,7 @@ def new_doc(host, visible=True, launch=False, fresh=False):
     _OWNED.add(_doc_key(doc))
     _UNFINISHED[host] = _doc_key(doc)
     ai_mark.see(host, doc)
-    return app, doc
+    return Pair(app, doc)
 
 
 def _unhide_before_save(doc):
@@ -1748,10 +1771,16 @@ def _handle(req, ns):
     refusal = refuse(code)
     if refusal:
         return refusal
+    import snippet_fix
+    code, fixed = snippet_fix.autofix(code, ns)
     try:
-        begin_exec()
+        begin_exec(code, ns)
         result = run_snippet(code, ns)
-        finish_exec(True)
+        marked = finish_exec(True)
+        if marked:
+            result["marked"] = marked
+        if fixed:
+            result["fixed"] = fixed
         return result
     except SyntaxError as e:
         finish_exec(False)
@@ -1760,7 +1789,13 @@ def _handle(req, ns):
                         "returned automatically"}
     except Exception as e:
         finish_exec(False)
-        return _describe_exception(e)
+        failed = _describe_exception(e)
+        example = snippet_fix.example_for(failed["error"], failed.get("hint", ""))
+        if example:
+            failed["example"] = example
+        if fixed:
+            failed["fixed"] = fixed
+        return failed
 
 
 def daemon_main():
