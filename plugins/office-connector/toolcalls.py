@@ -7,7 +7,8 @@ tools, and the model has to write
 models often send ``calls`` (or one entry's ``arguments``) as a JSON *string*
 and get that inner JSON wrong; Hermes then refuses the whole call. Typical mistakes:
 
-* one closing brace too many: ``..."}}}]``;
+* one closing brace too many: ``..."}}}]``, or one too early, which leaves
+  the tool's name outside its entry: ``{"arguments": {...}}, "name": "t"}]``;
 * Python escapes inside JSON: ``caf\\xe9``, ``\\'``;
 * a raw newline or tab inside a string;
 * ``code`` with ``\\n`` written out instead of line breaks.
@@ -181,6 +182,52 @@ def _hoist_name(entry: Any) -> Any:
     return {**entry, "name": name.strip(), "arguments": rest}
 
 
+_ENTRY_KEYS = {"name", "arguments"}
+
+
+def _closers(text: str) -> list[int]:
+    """Positions of ``}`` and ``]`` outside strings."""
+    found, in_string, escaped = [], False, False
+    for i, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "]}":
+            found.append(i)
+    return found
+
+
+def _entries_without_a_closer(text: str) -> Optional[list]:
+    """Calls whose entry was closed one brace too early: ``{"arguments": {...}}, "name": "t"}``.
+
+    The stray closer is not at the end, so ``balance`` keeps it and drops the
+    right one instead. Tries the text without each closer in turn and takes
+    the result only when every reading that gives well-formed calls is the same."""
+    positions = _closers(text)
+    if len(text) > 200_000 or len(positions) > 400:
+        return None
+    readings: dict[str, list] = {}
+    for pos in positions:
+        candidate = text[:pos] + text[pos + 1:]
+        for variant in (candidate, fix_escapes(candidate)):
+            try:
+                value = json.loads(variant, strict=False)
+            except (ValueError, RecursionError):
+                continue
+            entries = _entries(value)
+            if entries and all(set(e) <= _ENTRY_KEYS and isinstance(e.get("arguments", {}), dict)
+                               for e in entries):
+                readings[json.dumps(entries, sort_keys=True)] = entries
+            break
+    return next(iter(readings.values())) if len(readings) == 1 else None
+
+
 def _entries(value: Any) -> Optional[list]:
     if isinstance(value, dict):
         if "calls" in value and len(value) == 1:
@@ -208,6 +255,8 @@ def repair_tool_call_args(args: Any) -> Optional[dict]:
         except ValueError:
             pass
         entries = _entries(read_json_text(raw))
+        if entries is None:
+            entries = _entries_without_a_closer(raw.strip())
         if entries is None:
             return None
         changed = True

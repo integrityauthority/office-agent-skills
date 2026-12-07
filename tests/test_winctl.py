@@ -51,6 +51,76 @@ def test_inside_is_half_open():
     assert not winctl.inside((20, 15), (10, 10, 20, 20))
 
 
+def test_fold_ignores_case_and_accents():
+    assert winctl.uia.fold("Tovább  az ELSŐ") == "tovabb az elso"
+    assert winctl.uia.fold("tovabb") in winctl.uia.fold("Tovább a részletekhez")
+
+
+def test_clean_drops_icon_glyphs_and_caps_length():
+    assert winctl.clean(" Welcome​") == "Welcome"
+    assert winctl.clean("a" * 150, 10) == "a" * 9 + "…"
+
+
+def _hit(role, name, x, y, on=True):
+    return {"role": role, "name": name, "bounds": [x, y, 80, 20], "on_screen": on}
+
+
+PAGE = [740, 114, 1170, 1030]          # a web page below the browser's tab strip
+
+
+def test_rank_puts_the_page_before_the_browser_and_exact_before_partial():
+    tab = _hit("tabitem", "Lenti link - Edge", 800, 10)
+    below = _hit("link", "Lenti részletek", 760, 2800, on=False)     # further down the page
+    assert winctl.rank([tab, below], "lenti", winctl.uia.CLICKABLE, PAGE)[0] is below
+    partial = _hit("link", "Tovább a részletekhez", 760, 300)
+    exact = _hit("link", "Tovább", 760, 600)
+    assert winctl.rank([partial, exact], "tovabb", winctl.uia.CLICKABLE, PAGE)[0] is exact
+
+
+def test_rank_keeps_reading_order_and_prefers_clickable_roles():
+    text = _hit("text", "Tovább", 760, 200)
+    link = _hit("link", "Tovább", 760, 400)
+    first = _hit("link", "Tovább", 900, 400)
+    assert winctl.rank([first, text, link], "Tovább", winctl.uia.CLICKABLE) == [link, first, text]
+
+
+def test_chrome_is_on_screen_outside_the_page():
+    assert winctl.is_chrome(_hit("button", "Back", 760, 60), PAGE)
+    assert not winctl.is_chrome(_hit("link", "Fent", 760, -400, on=False), PAGE)   # scrolled past
+    assert not winctl.is_chrome(_hit("link", "Tovább", 760, 500), PAGE)
+
+
+def test_read_lines_dedupes_and_respects_the_budget():
+    hits = [_hit("text", "Lezárt vizsgálatok", 760, 150), _hit("link", "Tovább", 760, 300),
+            _hit("link", "Tovább", 760, 300), _hit("link", "Rejtett", 760, 3000, on=False),
+            _hit("pane", "Keret", 740, 114)]
+    lines, more = winctl.read_lines(hits, limit=10, chars=1000)
+    assert lines == ["Lezárt vizsgálatok", "[link] Tovább"] and more == 0
+    lines, more = winctl.read_lines(hits, limit=1, chars=1000)
+    assert lines == ["Lezárt vizsgálatok"] and more == 1
+
+
+def test_typing_sends_utf16_units_so_accents_survive():
+    assert winctl.utf16_units("ő") == [0x0151]
+    assert winctl.utf16_units("a\r\nb") == [0x61, 0x0A, 0x62]
+    assert len(winctl.utf16_units("😀")) == 2          # a surrogate pair
+
+
+def test_a_busy_user_is_waited_for_then_asked(monkeypatch):
+    monkeypatch.setattr(winctl, "wait_idle", lambda **_: None)
+    monkeypatch.setattr(winctl, "nudge_agent", lambda *_: True)
+    calls = []
+
+    def busy(_args):
+        calls.append(1)
+        raise winctl.UserActive("the user moved the mouse")
+
+    out = winctl._after_user(type("A", (), {"fn": staticmethod(busy)})())
+    assert calls == [1] and out["blocked_by_user"] and out["ask_user"] and not out["ok"]
+    done = winctl._after_user(type("A", (), {"fn": staticmethod(lambda _a: {"ok": True})})())
+    assert done == {"ok": True}                                  # the retry went through
+
+
 def test_cli_reports_an_unknown_window_as_json(capsys):
     assert winctl.main(["front", "no window has this title 7f3a"]) == 3
     out = capsys.readouterr().out

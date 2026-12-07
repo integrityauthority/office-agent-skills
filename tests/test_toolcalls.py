@@ -53,6 +53,24 @@ def test_stray_brace_keeps_the_code_intact():
     assert code.startswith("st = status()\n") and code.endswith("print('resolve error:', e)")
 
 
+def test_entry_closed_too_early_gets_its_name_back():
+    # A real failure: the SQL entry closed with "}}", so "name" fell outside it.
+    sql = "SELECT (SELECT\\n COUNT(*) AS db FROM t FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS adat"
+    text = ('[{"arguments": {"format": "csv", "sql": "' + sql + '"}}, '
+            '"name": "mcp__mssql__execute_sql"}]')
+    with pytest.raises(ValueError):
+        json.loads(text)
+    (entry,) = tc.repair_tool_call_args({"calls": text})["calls"]
+    assert entry == {"name": "mcp__mssql__execute_sql",
+                     "arguments": {"format": "csv", "sql": sql.replace("\\n", "\n")}}
+
+
+def test_early_closer_without_a_name_or_with_extra_keys_is_left_alone():
+    assert tc.repair_tool_call_args({"calls": '[{"arguments": {"a": 1}}, "c": 2}]'}) is None
+    # The only parse puts an unknown key into the entry: not a call, no guess.
+    assert tc._entries_without_a_closer('[{"name": "x", "arguments": {"a": 1}}, "c": 2}]') is None
+
+
 # ------------------------------------------------------------ the bridge ---
 
 def test_valid_input_is_left_to_hermes():

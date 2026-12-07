@@ -7,7 +7,11 @@ Standard library only (ctypes). Every command prints one JSON object.
     python winctl.py front WINDOW
     python winctl.py layout [--agent TITLE] [--frac 0.375]
     python winctl.py place WINDOW [--side right|left|full] [--agent TITLE]
-    python winctl.py click WINDOW (--at X,Y | --bounds X,Y,W,H) [--double] [--right] [--wait-change SEC]
+    python winctl.py find WINDOW [--name TEXT] [--role link] [--limit 15]
+    python winctl.py read WINDOW [--limit 80]
+    python winctl.py click WINDOW (--name TEXT [--role R] [--nth N] | --at X,Y | --bounds X,Y,W,H)
+                                  [--double] [--right] [--wait-change SEC]
+    python winctl.py type WINDOW TEXT [--name FIELD] [--replace] [--enter]
     python winctl.py scroll WINDOW (--down N | --up N) [--at X,Y]
     python winctl.py key WINDOW KEYS          e.g. alt+left, ctrl+f, pagedown, enter
 
@@ -20,19 +24,31 @@ Windows refuses to hand it to another process. A click then fails with
 "foreground_unavailable" or lands in the wrong window, and each retry costs a
 round trip. Here one call brings the window forward the way Windows allows
 (an Alt tap and an attached input queue), checks that it worked, moves the
-mouse there in a visible glide, acts, and reports what changed.
+mouse there in a visible glide, acts, and reports what changed. `find`,
+`read` and `click --name` take the controls from UI Automation (uia.py): the
+target is found by its name, on screen or scrolled into view, so a click
+needs no screenshot and survives the user scrolling or moving the window.
+
+The mouse is the user's: before acting, winctl waits until mouse and keyboard
+have been idle for a moment, and stops a glide the user interrupts. Both give
+`"user_active": true`, and nothing is clicked.
 """
 from __future__ import annotations
 
 import argparse
 import ctypes
 import json
+import os
+import re
 import sys
 import time
 from ctypes import wintypes
 
 if sys.platform != "win32":  # pragma: no cover - the CLI is Windows-only
     raise SystemExit(json.dumps({"ok": False, "error": "winctl.py runs on Windows only"}))
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import uia  # noqa: E402
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -130,6 +146,44 @@ def parse_keys(text: str) -> list[int]:
 
 def inside(point: tuple[int, int], rect: tuple[int, int, int, int]) -> bool:
     return rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3]
+
+
+_ICON_GLYPHS = re.compile("[-​‎‏]")
+
+
+def clean(text: str, limit: int = 100) -> str:
+    """A control's name as a person reads it: icon-font glyphs out, one line, capped."""
+    text = " ".join(_ICON_GLYPHS.sub("", text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def in_area(bounds, area) -> bool:
+    """Is the centre of bounds (x, y, w, h) inside area (x, y, w, h)?"""
+    x, y, w, h = area
+    return inside((bounds[0] + bounds[2] // 2, bounds[1] + bounds[3] // 2), (x, y, x + w, y + h))
+
+
+def is_chrome(hit: dict, page) -> bool:
+    """A browser's own control (tab, toolbar button), not part of the page: on
+    screen but outside the page. Off-screen page content lies above or below it."""
+    x, y, w, h = page
+    cx, cy = hit["bounds"][0] + hit["bounds"][2] // 2, hit["bounds"][1] + hit["bounds"][3] // 2
+    return not x <= cx < x + w or (hit["on_screen"] and not y <= cy < y + h)
+
+
+def rank(hits: list[dict], wanted: str = "", prefer: tuple = (), page=None) -> list[dict]:
+    """Inside the web page before the browser's own tabs and buttons (a link
+    further down the page beats a tab of the same name); then on screen, an
+    exact name before a partial one, a preferred (clickable) role before the
+    rest, and reading order: top to bottom, left to right."""
+    want = uia.fold(wanted) if wanted else ""
+
+    def key(h):
+        exact = 0 if want and uia.fold(h["name"]) == want else 1
+        role = 0 if not prefer or h["role"] in prefer else 1
+        return (1 if page and is_chrome(h, page) else 0, 0 if h["on_screen"] else 1,
+                exact, role, h["bounds"][1] // 8, h["bounds"][0])
+    return sorted(hits, key=key)
 
 
 # ── Windows ──────────────────────────────────────────────────────────────────
@@ -303,13 +357,75 @@ def cursor() -> tuple[int, int]:
     return p.x, p.y
 
 
-def glide(to: tuple[int, int], seconds: float = 0.45) -> None:
-    """Move the visible mouse pointer there, eased, so viewers can follow it."""
+class UserActive(Exception):
+    """The user is using the mouse or keyboard: winctl steps back."""
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+def idle_ms() -> int:
+    info = LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(info)
+    user32.GetLastInputInfo(ctypes.byref(info))
+    return (kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+
+
+def wait_idle(quiet_ms: int = 700, max_s: float = 4.0) -> None:
+    """Wait until the user has left mouse and keyboard alone for quiet_ms."""
+    deadline = time.time() + max_s
+    while idle_ms() < quiet_ms:
+        if time.time() > deadline:
+            raise UserActive("the user is using the mouse or keyboard")
+        time.sleep(0.1)
+
+
+def glide(to: tuple[int, int], seconds: float = 0.45, watch: bool = True) -> None:
+    """Move the visible mouse pointer there, eased, so viewers can follow it.
+    Stops when the user moves the mouse meanwhile."""
     steps = max(8, int(seconds * 60))
     for x, y in glide_path(cursor(), to, steps):
         user32.SetCursorPos(x, y)
         time.sleep(seconds / steps)
+        now = cursor()
+        if watch and abs(now[0] - x) + abs(now[1] - y) > 6:
+            raise UserActive("the user moved the mouse")
     user32.SetCursorPos(*to)
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+def utf16_units(text: str) -> list[int]:
+    """The UTF-16 code units a Unicode keystroke sends (a surrogate pair is two)."""
+    data = text.replace("\r\n", "\n").encode("utf-16-le")
+    return [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+
+
+def type_text(text: str, delay: float = 0.012) -> None:
+    """Types text as Unicode keystrokes: accents arrive as they are, whatever the
+    keyboard layout. A line break is Enter."""
+    for unit in utf16_units(text):
+        if unit == 0x0A:
+            press([0x0D])
+            continue
+        events = (INPUT * 2)()
+        for j, flags in enumerate((0x0004, 0x0004 | KEYUP)):   # KEYEVENTF_UNICODE
+            events[j].type = 1                                   # INPUT_KEYBOARD
+            events[j].u.ki = KEYBDINPUT(0, unit, flags, 0, 0)
+        user32.SendInput(2, events, ctypes.sizeof(INPUT))
+        time.sleep(delay)
 
 
 def press(keys: list[int]) -> None:
@@ -319,8 +435,10 @@ def press(keys: list[int]) -> None:
         user32.keybd_event(vk, 0, KEYUP | (0x0001 if vk in EXTENDED else 0), 0)
 
 
-def _ready(spec: str, app: str | None) -> tuple[int, dict]:
+def _ready(spec: str, app: str | None, yield_to_user: bool = False) -> tuple[int, dict]:
     hwnd = resolve(spec, app)
+    if yield_to_user:
+        wait_idle()
     ok = front(hwnd)
     info = {"window_id": hwnd, "title": _text(hwnd), "front": ok}
     if not ok:
@@ -341,7 +459,110 @@ def _wait_change(hwnd: int, before_title: str, before_fg: int, seconds: float) -
         fg = int(user32.GetForegroundWindow() or 0)
         if fg and fg != before_fg and _pid(fg) == _pid(hwnd):
             return {"changed": True, "how": "new window", "window_after": fg, "title_after": _text(fg)}
-    return {"changed": False, "hint": "nothing visible changed: capture again before another click"}
+    return {"changed": False, "hint": "nothing visible changed: find or capture again before another click"}
+
+
+# ── Controls (UI Automation) ─────────────────────────────────────────────────
+
+_AUTOMATION = None
+
+
+def automation() -> "uia.Automation":
+    global _AUTOMATION
+    if _AUTOMATION is None:
+        _AUTOMATION = uia.Automation()
+    return _AUTOMATION
+
+
+def _hit(el, win_rect) -> dict | None:
+    l, t, r, b = el.rect
+    if r - l < 2 or b - t < 2:
+        return None
+    on = (not el.offscreen) and inside(((l + r) // 2, (t + b) // 2), win_rect)
+    return {"role": el.role, "name": clean(el.name), "bounds": [l, t, r - l, b - t], "on_screen": on}
+
+
+def controls(hwnd: int, name: str | None = None, role: str | None = None) -> list[dict]:
+    """The window's named controls; with name, those whose name contains it
+    (case and accents ignored); with role, of that role."""
+    auto = automation()
+    win = auto.window(hwnd)
+    win_rect = _rect(hwnd)
+    role_name = None
+    if role:
+        role_id = uia.ROLE_IDS.get(role.lower())
+        if role_id is None:
+            raise ValueError(f"unknown role {role!r}; known: {', '.join(sorted(set(uia.ROLES.values())))}")
+        role_name = uia.ROLES[role_id]
+    want = uia.fold(name) if name else ""
+    cond = auto.name_contains(name) if name else (auto.role_is(uia.ROLE_IDS[role_name]) if role_name else auto.true())
+    try:
+        elements = win.find_all(cond)
+    finally:
+        auto.release(cond)
+    if name and not elements:
+        # UI Automation ignores case but not accents: "Tovabb" for "Tovább".
+        cond = auto.true()
+        try:
+            elements = win.find_all(cond)
+        finally:
+            auto.release(cond)
+    out = []
+    for el in elements:
+        try:
+            if role_name and el.role != role_name:
+                continue
+            if want and want not in uia.fold(el.name):
+                continue
+            hit = _hit(el, win_rect)
+        except OSError:
+            continue
+        if hit and hit["name"]:
+            out.append(hit)
+    return out
+
+
+def _numbered(hits: list[dict]) -> list[dict]:
+    return [{"n": i, **h} for i, h in enumerate(hits, 1)]
+
+
+def page_of(hwnd: int) -> list[int] | None:
+    """The web page's bounds in a browser window (None elsewhere)."""
+    try:
+        return page_area(controls(hwnd, role="document"), _rect(hwnd))
+    except OSError:
+        return None
+
+
+def _target(a, hwnd: int) -> tuple[tuple[int, int] | None, dict]:
+    """The point to click for --name: the nth match, scrolled into view if needed."""
+    hits = rank(controls(hwnd, a.name, a.role), a.name, () if a.role else uia.CLICKABLE, page_of(hwnd))
+    if not a.role:
+        hits = ([h for h in hits if h["role"] in uia.CLICKABLE]
+                or [h for h in hits if h["role"] not in CONTAINERS] or hits)
+    if len(hits) < a.nth:
+        return None, {"error": f"no control named like {a.name!r}" + (f" ({a.role})" if a.role else "")
+                      + (f": {len(hits)} found, asked for number {a.nth}" if hits else ""),
+                      "hint": "read lists what is on screen; scroll first when it is further down"}
+    hit = hits[a.nth - 1]
+    if not hit["on_screen"]:
+        auto = automation()
+        cond = auto.name_contains(hit["name"].rstrip("…")[:60])
+        try:
+            for el in auto.window(hwnd).find_all(cond):
+                l, t, r, b = el.rect
+                if el.role == hit["role"] and [l, t] == hit["bounds"][:2]:
+                    el.scroll_into_view()
+                    time.sleep(0.5)
+                    hit = _hit(el, _rect(hwnd)) or hit
+                    break
+        finally:
+            auto.release(cond)
+    if not hit["on_screen"]:
+        return None, {"error": f"{hit['name']!r} is off screen and would not scroll into view",
+                      "hint": "scroll the window, then click again", "target": hit}
+    x, y, w, h = hit["bounds"]
+    return (x + w // 2, y + h // 2), {"target": {"role": hit["role"], "name": hit["name"]}}
 
 
 # ── Commands ─────────────────────────────────────────────────────────────────
@@ -383,9 +604,83 @@ def cmd_place(a) -> dict:
     return {"ok": True, "window_id": hwnd, "title": _text(hwnd), "area": area, "front": ok}
 
 
+CONTAINERS = {"pane", "document", "window", "group", "custom", "titlebar", "other"}
+
+
+def cmd_find(a) -> dict:
+    if not a.name and not a.role:
+        return {"ok": False, "error": "give --name, --role or both (read lists everything on screen)"}
+    hwnd = resolve(a.window, a.app)
+    hits = controls(hwnd, a.name, a.role)
+    if not a.role:
+        hits = [h for h in hits if h["role"] not in CONTAINERS] or hits
+    hits = rank(hits, a.name or "", () if a.role else uia.CLICKABLE, page_of(hwnd))
+    if not a.all:
+        on = [h for h in hits if h["on_screen"]]
+        hits = on + [h for h in hits if not h["on_screen"]][:max(0, 5 - len(on))]
+    out = {"ok": bool(hits), "window_id": hwnd, "title": _text(hwnd), "count": len(hits),
+           "controls": _numbered(hits[:a.limit])}
+    if not hits:
+        out["error"] = f"no control named like {a.name!r}" if a.name else f"no {a.role} control"
+        out["hint"] = "read lists what is on screen; scroll, or capture with computer_use for images"
+    return out
+
+
+READ_ROLES = {"text", "link", "button", "menuitem", "tabitem", "listitem", "checkbox", "radio",
+              "combobox", "edit", "headeritem", "dataitem", "treeitem", "image", "splitbutton"}
+
+
+def read_lines(hits: list[dict], limit: int, chars: int) -> tuple[list[str], int]:
+    """Screen text in reading order: text as it is, a control as `[role] name`,
+    each once. Returns the lines and how many more did not fit."""
+    seen, lines = set(), []
+    for h in rank([h for h in hits if h["on_screen"] and h["role"] in READ_ROLES]):
+        line = h["name"] if h["role"] == "text" else f"[{h['role']}] {h['name']}"
+        if line not in seen:
+            seen.add(line)
+            lines.append(line)
+    out, total = [], 0
+    for line in lines:
+        total += len(line) + 1
+        if len(out) >= limit or total > chars:
+            break
+        out.append(line)
+    return out, len(lines) - len(out)
+
+
+def page_area(hits: list[dict], win_rect) -> list[int] | None:
+    """The bounds of a web page (or other document) that fills most of the window."""
+    l, t, r, b = win_rect
+    area = max(1, (r - l) * (b - t))
+    docs = [h for h in hits if h["role"] == "document" and h["on_screen"]
+            and h["bounds"][2] * h["bounds"][3] >= 0.4 * area]
+    return max(docs, key=lambda h: h["bounds"][2] * h["bounds"][3])["bounds"] if docs else None
+
+
+def cmd_read(a) -> dict:
+    """What a person sees in the window, as text: no screenshot, a few hundred tokens.
+    In a browser only the page, not the tabs and toolbar (--all for those too)."""
+    hwnd = resolve(a.window, a.app)
+    hits = controls(hwnd)
+    page = None if a.all else page_area(hits, _rect(hwnd))
+    if page:
+        hits = [c for c in hits if in_area(c["bounds"], page)]
+    lines, more = read_lines(hits, a.limit, a.chars)
+    out = {"ok": True, "window_id": hwnd, "title": _text(hwnd), "lines": lines, "more": more}
+    if page:
+        out["only"] = "the page (--all adds the window's own tabs and buttons)"
+    return out
+
+
 def cmd_click(a) -> dict:
-    point = bounds_center(a.bounds) if a.bounds else parse_point(a.at)
-    hwnd, info = _ready(a.window, a.app)
+    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
+    extra = {}
+    if a.name:
+        point, extra = _target(a, hwnd)
+        if point is None:
+            return {"ok": False, **info, **extra}
+    else:
+        point = bounds_center(a.bounds) if a.bounds else parse_point(a.at)
     rect = _rect(hwnd)
     if not inside(point, rect):
         return {"ok": False, **info, "error": f"{list(point)} is outside the window {list(rect)}: the window "
@@ -393,7 +688,7 @@ def cmd_click(a) -> dict:
     if not info["front"]:
         return {"ok": False, **info, "error": "the window would not come forward; nothing was clicked"}
     before_fg = int(user32.GetForegroundWindow() or 0)
-    glide(point, a.glide)
+    glide(point, a.glide, watch=not a.no_yield)
     time.sleep(0.12)
     down, up = (MOUSE_RIGHTDOWN, MOUSE_RIGHTUP) if a.right else (MOUSE_LEFTDOWN, MOUSE_LEFTUP)
     for _ in range(2 if a.double else 1):
@@ -401,21 +696,49 @@ def cmd_click(a) -> dict:
         time.sleep(0.05)
         user32.mouse_event(up, 0, 0, 0, 0)
         time.sleep(0.08)
-    out = {"ok": True, **info, "clicked": list(point)}
+    out = {"ok": True, **info, **extra, "clicked": list(point)}
     if a.wait_change:
         out.update(_wait_change(hwnd, info["title"], before_fg, a.wait_change))
     return out
 
 
+def cmd_type(a) -> dict:
+    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
+    if not info["front"]:
+        return {"ok": False, **info, "error": "the window would not come forward; nothing was typed"}
+    extra = {}
+    if a.name:
+        a.role, a.nth = a.role or "edit", 1
+        point, extra = _target(a, hwnd)
+        if point is None:
+            return {"ok": False, **info, **extra}
+        glide(point, 0.35, watch=not a.no_yield)
+        user32.mouse_event(MOUSE_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.05)
+        user32.mouse_event(MOUSE_LEFTUP, 0, 0, 0, 0)
+        time.sleep(0.2)
+    if a.replace:
+        press([0x11, ord("A")])
+        press([0x2E])
+    type_text(a.text)
+    before_fg = int(user32.GetForegroundWindow() or 0)
+    if a.enter:
+        press([0x0D])
+    out = {"ok": True, **info, **extra, "typed": len(a.text)}
+    if a.enter and a.wait_change:
+        out.update(_wait_change(hwnd, info["title"], before_fg, a.wait_change))
+    return out
+
+
 def cmd_scroll(a) -> dict:
-    hwnd, info = _ready(a.window, a.app)
+    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
     if not info["front"]:
         return {"ok": False, **info, "error": "the window would not come forward; nothing was scrolled"}
     l, t, r, b = _rect(hwnd)
     point = parse_point(a.at) if a.at else ((l + r) // 2, t + (b - t) * 3 // 5)
     if not inside(point, (l, t, r, b)):
         return {"ok": False, **info, "error": f"{list(point)} is outside the window {[l, t, r, b]}"}
-    glide(point, a.glide)
+    glide(point, a.glide, watch=not a.no_yield)
     ticks = a.down or a.up
     delta = -120 if a.down else 120
     for _ in range(ticks):
@@ -426,7 +749,7 @@ def cmd_scroll(a) -> dict:
 
 def cmd_key(a) -> dict:
     keys = parse_keys(a.keys)
-    hwnd, info = _ready(a.window, a.app)
+    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
     if not info["front"]:
         return {"ok": False, **info, "error": "the window would not come forward; no key was sent"}
     before_fg = int(user32.GetForegroundWindow() or 0)
@@ -435,6 +758,47 @@ def cmd_key(a) -> dict:
     if a.wait_change:
         out.update(_wait_change(hwnd, info["title"], before_fg, a.wait_change))
     return out
+
+
+# ── When the user is in the way ──────────────────────────────────────────────
+# The user clicking elsewhere is normal, not a failure. winctl waits, tries
+# once more, and then hands the agent a question for the user instead of an
+# error, and flashes the agent's taskbar button so the user looks there.
+
+ASK_BUSY = ("I want to continue in the window on the right, but you are using the mouse "
+            "or keyboard. Shall I continue now?")
+ASK_CLOSED = "The window I was working in was closed. Shall I open it again and continue?"
+ASK_FRONT = ("Another window stays in front of the one I am working in (perhaps a dialog "
+             "you are using). Shall I continue when you are done?")
+
+
+class FLASHWINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
+
+
+def nudge_agent(title: str | None = None) -> bool:
+    """Flash the agent window's taskbar button until it is looked at (no focus theft)."""
+    agent = agent_window(title)
+    if not agent or is_front(agent):
+        return False
+    info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), agent, 0x2 | 0xC, 0, 0)   # FLASHW_TRAY | TIMERNOFG
+    return bool(user32.FlashWindowEx(ctypes.byref(info)) or True)
+
+
+def _after_user(args) -> dict:
+    """A command stopped by the user: wait for a pause, retry once, else ask."""
+    try:
+        wait_idle(quiet_ms=1200, max_s=8.0)
+        return args.fn(args)
+    except UserActive:
+        pass
+    except (LookupError, ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+    nudge_agent()
+    return {"ok": False, "user_active": True, "blocked_by_user": True,
+            "error": "the user kept using the mouse or keyboard; nothing was done",
+            "ask_user": ASK_BUSY}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -467,16 +831,46 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-front", action="store_true")
     s.set_defaults(fn=cmd_place)
 
+    s = sub.add_parser("find", help="controls by name and/or role, with their bounds")
+    win(s)
+    s.add_argument("--name", help="part of the name; case and accents ignored")
+    s.add_argument("--role", help="link, button, edit, menuitem, tabitem, listitem, checkbox, text, ...")
+    s.add_argument("--limit", type=int, default=15)
+    s.add_argument("--all", action="store_true", help="every match off screen too (default: up to 5)")
+    s.set_defaults(fn=cmd_find)
+
+    s = sub.add_parser("read", help="the text and controls on screen, in reading order")
+    win(s)
+    s.add_argument("--limit", type=int, default=80, help="most lines (default 80)")
+    s.add_argument("--chars", type=int, default=5000, help="most characters (default 5000)")
+    s.add_argument("--all", action="store_true", help="in a browser, the tabs and toolbar too")
+    s.set_defaults(fn=cmd_read)
+
     s = sub.add_parser("click", help="glide the mouse there and click")
     win(s)
     g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--name", help="the control's name (part of it; case and accents ignored)")
     g.add_argument("--at", help="X,Y screen pixels")
     g.add_argument("--bounds", help="X,Y,W,H from a capture; clicks the centre")
+    s.add_argument("--role", help="with --name: link, button, menuitem, ...")
+    s.add_argument("--nth", type=int, default=1, help="with --name: the nth match in reading order")
     s.add_argument("--double", action="store_true")
     s.add_argument("--right", action="store_true")
     s.add_argument("--wait-change", type=float, default=0, help="seconds to wait for a new title or window")
     s.add_argument("--glide", type=float, default=0.45, help="seconds the pointer takes to get there")
+    s.add_argument("--no-yield", action="store_true", help="act even while the user is using the mouse")
     s.set_defaults(fn=cmd_click)
+
+    s = sub.add_parser("type", help="type text (accents intact), optionally into a named field first")
+    win(s)
+    s.add_argument("text")
+    s.add_argument("--name", help="the field to click first, e.g. Search")
+    s.add_argument("--role", help="the field's role (default edit)")
+    s.add_argument("--replace", action="store_true", help="select all in the field and overwrite")
+    s.add_argument("--enter", action="store_true", help="press Enter after the text")
+    s.add_argument("--wait-change", type=float, default=0)
+    s.add_argument("--no-yield", action="store_true")
+    s.set_defaults(fn=cmd_type)
 
     s = sub.add_parser("scroll", help="glide over the window and turn the wheel")
     win(s)
@@ -485,12 +879,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--up", type=int)
     s.add_argument("--at", help="X,Y (default: the middle of the window)")
     s.add_argument("--glide", type=float, default=0.35)
+    s.add_argument("--no-yield", action="store_true")
     s.set_defaults(fn=cmd_scroll)
 
     s = sub.add_parser("key", help="a key or combination to the window, e.g. alt+left")
     win(s)
     s.add_argument("keys")
     s.add_argument("--wait-change", type=float, default=0)
+    s.add_argument("--no-yield", action="store_true")
     s.set_defaults(fn=cmd_key)
     return p
 
@@ -502,8 +898,18 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         out = args.fn(args)
-    except (LookupError, ValueError) as exc:
+    except UserActive:
+        out = _after_user(args)
+    except LookupError as exc:
         out = {"ok": False, "error": str(exc)}
+        if "was closed" in str(exc):
+            out.update(ask_user=ASK_CLOSED, blocked_by_user=True)
+            nudge_agent()
+    except (ValueError, OSError) as exc:
+        out = {"ok": False, "error": str(exc)}
+    if "would not come forward" in str(out.get("error", "")):
+        out.update(ask_user=ASK_FRONT, blocked_by_user=True)
+        nudge_agent()
     print(json.dumps(out, ensure_ascii=False))
     return 0 if out.get("ok") else 3
 
