@@ -8,7 +8,8 @@ GitHub issues a team tracks its work in — in the portable
 The skills come in two groups that share nothing — no code, no
 configuration, no dependency — so either can be installed without the other:
 
-- **Office and Microsoft 365**: `office-live`, `m365-graph`, `file-reader`.
+- **Office and Microsoft 365**: `office-live`, `m365-graph`, `file-reader`, and
+  `desktop-live` for the windows around them.
 - **GitHub**: `github-tickets`.
 
 They run wherever Agent Skills run — [Hermes Agent](https://hermes-agent.nousresearch.com),
@@ -22,6 +23,7 @@ them from a URL.
 | [`office-live`](.agents/skills/office-live) | Reads and edits the Word, Excel or PowerPoint document the user has **open**, over COM. Word edits land as tracked revisions. In classic Outlook it composes mail and organises meetings: colleagues' free/busy and leave, a common free time, a free meeting room by capacity, a Teams link and a formatted description — opened for the user to send. | Windows, Office, `pywin32` |
 | [`m365-graph`](.agents/skills/m365-graph) | Searches the signed-in user's own Outlook mail, OneDrive and SharePoint documents, Teams chats and calendar, through the Microsoft Graph REST API. Read-only by default. | `msal`, a work or school account |
 | [`file-reader`](.agents/skills/file-reader) | Reads files on disk in one call: PDF (scanned pages through Windows OCR, or an OCR server you configure), Outlook `.msg` and `.eml` e-mails with their attachments, Word, Excel, PowerPoint, HTML, text. Read-only. | `pypdfium2`, `olefile`; any OS |
+| [`desktop-live`](.agents/skills/desktop-live) | Windows desktop control in one call each: brings a window to the front (where a computer-use click fails with `foreground_unavailable`), lays windows out with the agent's window on the left, and moves the real, visible pointer to click, scroll or press keys, reporting whether the window changed. Pairs with a computer-use capture for the coordinates. | Windows; standard library only |
 | **GitHub** | | |
 | [`github-tickets`](.agents/skills/github-tickets) | Bulk-manages one organisation's GitHub issues, project board cards and their GitHub Projects fields (Status, Iteration, any field): search or read the board, count and sum, change many at once, create into a project, round-trip through Excel, delete a project. Every write is a plan the user approves first. | a GitHub token; `openpyxl` for Excel; any OS |
 
