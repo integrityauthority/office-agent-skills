@@ -479,7 +479,7 @@ def _hit(el, win_rect) -> dict | None:
     if r - l < 2 or b - t < 2:
         return None
     on = (not el.offscreen) and inside(((l + r) // 2, (t + b) // 2), win_rect)
-    return {"role": el.role, "name": clean(el.name), "bounds": [l, t, r - l, b - t], "on_screen": on}
+    return {"role": el.role, "name": clean(el.name, 160), "bounds": [l, t, r - l, b - t], "on_screen": on}
 
 
 def controls(hwnd: int, name: str | None = None, role: str | None = None) -> list[dict]:
@@ -536,9 +536,10 @@ def page_of(hwnd: int) -> list[int] | None:
 
 def _target(a, hwnd: int) -> tuple[tuple[int, int] | None, dict]:
     """The point to click for --name: the nth match, scrolled into view if needed."""
-    hits = rank(controls(hwnd, a.name, a.role), a.name, () if a.role else uia.CLICKABLE, page_of(hwnd))
+    hits = rank(controls(hwnd, a.name, a.role), a.name, () if a.role else ACTIONABLE, page_of(hwnd))
     if not a.role:
-        hits = ([h for h in hits if h["role"] in uia.CLICKABLE]
+        hits = ([h for h in hits if h["role"] in ACTIONABLE]
+                or [h for h in hits if h["role"] in uia.CLICKABLE]
                 or [h for h in hits if h["role"] not in CONTAINERS] or hits)
     if len(hits) < a.nth:
         return None, {"error": f"no control named like {a.name!r}" + (f" ({a.role})" if a.role else "")
@@ -605,6 +606,9 @@ def cmd_place(a) -> dict:
 
 
 CONTAINERS = {"pane", "document", "window", "group", "custom", "titlebar", "other"}
+# A link or button inside a list entry is what to click, not the entry's middle;
+# also what a line of `read` is shown as when the same text has several controls.
+ACTIONABLE = frozenset(uia.CLICKABLE) - {"listitem", "dataitem", "treeitem"}
 
 
 def cmd_find(a) -> dict:
@@ -614,7 +618,7 @@ def cmd_find(a) -> dict:
     hits = controls(hwnd, a.name, a.role)
     if not a.role:
         hits = [h for h in hits if h["role"] not in CONTAINERS] or hits
-    hits = rank(hits, a.name or "", () if a.role else uia.CLICKABLE, page_of(hwnd))
+    hits = rank(hits, a.name or "", () if a.role else ACTIONABLE, page_of(hwnd))
     if not a.all:
         on = [h for h in hits if h["on_screen"]]
         hits = on + [h for h in hits if not h["on_screen"]][:max(0, 5 - len(on))]
@@ -633,12 +637,18 @@ READ_ROLES = {"text", "link", "button", "menuitem", "tabitem", "listitem", "chec
 def read_lines(hits: list[dict], limit: int, chars: int) -> tuple[list[str], int]:
     """Screen text in reading order: text as it is, a control as `[role] name`,
     each once. Returns the lines and how many more did not fit."""
-    seen, lines = set(), []
-    for h in rank([h for h in hits if h["on_screen"] and h["role"] in READ_ROLES]):
-        line = h["name"] if h["role"] == "text" else f"[{h['role']}] {h['name']}"
-        if line not in seen:
-            seen.add(line)
-            lines.append(line)
+    visible = rank([h for h in hits if h["on_screen"] and h["role"] in READ_ROLES])
+    names = {uia.fold(h["name"]) for h in visible if h["role"] != "listitem"}
+    best: dict[str, dict] = {}
+    for h in visible:
+        key = uia.fold(h["name"])
+        if h["role"] == "listitem" and any(n and n != key and n in key for n in names):
+            continue          # a list entry whose title, date and link are lines of their own
+        if key not in best:
+            best[key] = h
+        elif h["role"] in ACTIONABLE and best[key]["role"] not in ACTIONABLE:
+            best[key] = {**h, "bounds": best[key]["bounds"]}   # the link, at the text's place
+    lines = [h["name"] if h["role"] == "text" else f"[{h['role']}] {h['name']}" for h in best.values()]
     out, total = [], 0
     for line in lines:
         total += len(line) + 1
