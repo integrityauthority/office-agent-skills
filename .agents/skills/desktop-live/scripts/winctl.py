@@ -14,6 +14,7 @@ Standard library only (ctypes). Every command prints one JSON object.
     python winctl.py type WINDOW TEXT [--name FIELD] [--replace] [--enter]
     python winctl.py scroll WINDOW (--down N | --up N) [--at X,Y]
     python winctl.py key WINDOW KEYS          e.g. alt+left, ctrl+f, pagedown, enter
+    python winctl.py back WINDOW              the browser's Back button
 
 WINDOW is a window handle (the window_id of a computer_use capture) or part of
 a title. Coordinates are screen pixels, the same space as the `bounds` of a
@@ -29,9 +30,15 @@ mouse there in a visible glide, acts, and reports what changed. `find`,
 target is found by its name, on screen or scrolled into view, so a click
 needs no screenshot and survives the user scrolling or moving the window.
 
-The mouse is the user's: before acting, winctl waits until mouse and keyboard
-have been idle for a moment, and stops a glide the user interrupts. Both give
-`"user_active": true`, and nothing is clicked.
+The mouse is the user's. `click --name`, `type --name`, `scroll` and `back`
+work in the background through UI Automation: the control is pressed, the
+field filled, the page scrolled without the mouse and without bringing the
+window forward, while a blue pointer of winctl's own (ghost.py) shows where.
+The user keeps their mouse and can work on. Only where a control offers no
+such action (or with --real, --at, --bounds, key) does winctl use the real
+mouse and keyboard: then it waits until they have been idle for a moment and
+stops a glide the user interrupts. Both give `"user_active": true`, and
+nothing is clicked.
 """
 from __future__ import annotations
 
@@ -148,7 +155,7 @@ def inside(point: tuple[int, int], rect: tuple[int, int, int, int]) -> bool:
     return rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3]
 
 
-_ICON_GLYPHS = re.compile("[-​‎‏]")
+_ICON_GLYPHS = re.compile("[\ue000-\uf8ff\u200b\u200e\u200f]")
 
 
 def clean(text: str, limit: int = 100) -> str:
@@ -479,7 +486,13 @@ def _hit(el, win_rect) -> dict | None:
     if r - l < 2 or b - t < 2:
         return None
     on = (not el.offscreen) and inside(((l + r) // 2, (t + b) // 2), win_rect)
-    return {"role": el.role, "name": clean(el.name, 160), "bounds": [l, t, r - l, b - t], "on_screen": on}
+    return {"role": el.role, "name": clean(el.name, 160), "bounds": [l, t, r - l, b - t], "on_screen": on,
+            "_el": el}
+
+
+def public(hit: dict) -> dict:
+    """A control as printed: without the live UI Automation element."""
+    return {k: v for k, v in hit.items() if k != "_el"}
 
 
 def controls(hwnd: int, name: str | None = None, role: str | None = None) -> list[dict]:
@@ -523,7 +536,7 @@ def controls(hwnd: int, name: str | None = None, role: str | None = None) -> lis
 
 
 def _numbered(hits: list[dict]) -> list[dict]:
-    return [{"n": i, **h} for i, h in enumerate(hits, 1)]
+    return [{"n": i, **public(h)} for i, h in enumerate(hits, 1)]
 
 
 def page_of(hwnd: int) -> list[int] | None:
@@ -534,8 +547,9 @@ def page_of(hwnd: int) -> list[int] | None:
         return None
 
 
-def _target(a, hwnd: int) -> tuple[tuple[int, int] | None, dict]:
-    """The point to click for --name: the nth match, scrolled into view if needed."""
+def _target(a, hwnd: int):
+    """For --name: (point, details, element) of the nth match, scrolled into
+    view if needed; (None, error details, None) when there is none."""
     hits = rank(controls(hwnd, a.name, a.role), a.name, () if a.role else ACTIONABLE, page_of(hwnd))
     if not a.role:
         hits = ([h for h in hits if h["role"] in ACTIONABLE]
@@ -544,26 +558,21 @@ def _target(a, hwnd: int) -> tuple[tuple[int, int] | None, dict]:
     if len(hits) < a.nth:
         return None, {"error": f"no control named like {a.name!r}" + (f" ({a.role})" if a.role else "")
                       + (f": {len(hits)} found, asked for number {a.nth}" if hits else ""),
-                      "hint": "read lists what is on screen; scroll first when it is further down"}
+                      "hint": "read lists what is on screen; scroll first when it is further down"}, None
     hit = hits[a.nth - 1]
+    el = hit["_el"]
     if not hit["on_screen"]:
-        auto = automation()
-        cond = auto.name_contains(hit["name"].rstrip("…")[:60])
         try:
-            for el in auto.window(hwnd).find_all(cond):
-                l, t, r, b = el.rect
-                if el.role == hit["role"] and [l, t] == hit["bounds"][:2]:
-                    el.scroll_into_view()
-                    time.sleep(0.5)
-                    hit = _hit(el, _rect(hwnd)) or hit
-                    break
-        finally:
-            auto.release(cond)
+            if el.scroll_into_view():
+                time.sleep(0.5)
+                hit = _hit(el, _rect(hwnd)) or hit
+        except OSError:
+            pass
     if not hit["on_screen"]:
         return None, {"error": f"{hit['name']!r} is off screen and would not scroll into view",
-                      "hint": "scroll the window, then click again", "target": hit}
+                      "hint": "scroll the window, then click again", "target": public(hit)}, None
     x, y, w, h = hit["bounds"]
-    return (x + w // 2, y + h // 2), {"target": {"role": hit["role"], "name": hit["name"]}}
+    return (x + w // 2, y + h // 2), {"target": {"role": hit["role"], "name": hit["name"]}}, el
 
 
 # ── Commands ─────────────────────────────────────────────────────────────────
@@ -682,14 +691,128 @@ def cmd_read(a) -> dict:
     return out
 
 
+# ── In the background: UI Automation and the agent's own pointer ─────────────
+# A link or button is "pressed" through its accessibility pattern: no mouse, no
+# focus change, the window need not be in front, and the user keeps working.
+# A blue pointer of our own (ghost.py) glides there so viewers can follow.
+
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+
+
+def visible_at(hwnd: int, point: tuple[int, int]) -> bool:
+    """Whether the window is what one sees at that point (not covered)."""
+    under = user32.WindowFromPoint(wintypes.POINT(*point))
+    return bool(under) and int(user32.GetAncestor(under, GA_ROOT) or 0) == int(hwnd)
+
+
+def show_pointer(hwnd: int, point: tuple[int, int], seconds: float):
+    """The agent's pointer glides to point; None where it would only confuse
+    (the spot is covered by another window) or cannot be drawn."""
+    if not visible_at(hwnd, point):
+        return None
+    try:
+        import ghost
+        pointer = ghost.Pointer()
+    except (ImportError, OSError):  # pragma: no cover
+        return None
+    l, t, r, b = _rect(hwnd)
+    start = ghost.last_position() or ((l + r) // 2, (t + b) // 2)
+    steps = max(8, int(seconds * 60))
+    pointer.glide(glide_path(start, point, steps), seconds)
+    return pointer
+
+
+def _in_thread(fn, timeout: float = 4.0):
+    """Run a UI Automation action with a time limit: pressing a button that
+    opens a modal dialog can block until the dialog closes."""
+    import threading
+    box = {}
+
+    def run():
+        try:
+            uia.ole32.CoInitializeEx(None, 0)
+        except OSError:
+            pass
+        try:
+            box["result"] = fn()
+        except OSError as exc:
+            box["error"] = str(exc)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        return "pending"
+    return box.get("result")
+
+
+def background_act(hwnd: int, el, point, seconds: float) -> str | None:
+    """Press the control without the mouse. Returns the pattern used,
+    "pending" when it is still busy (a dialog opened), None when it offers none."""
+    pointer = show_pointer(hwnd, point, seconds)
+    before = int(user32.GetForegroundWindow() or 0)
+    try:
+        how = _in_thread(lambda: el.act(web=is_browser(hwnd)))
+        if how and pointer:
+            pointer.ring(*point)
+        give_focus_back(before, hwnd)
+        return how
+    finally:
+        if pointer:
+            pointer.close()
+
+
+def is_browser(hwnd: int) -> bool:
+    """A Chromium window (Edge, Chrome, and apps built on it)."""
+    buf = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, buf, 64)
+    return buf.value.startswith("Chrome_WidgetWin")
+
+
+def give_focus_back(before: int, hwnd: int, wait: float = 0.5) -> bool:
+    """Some apps come forward when a control is pressed through UI Automation.
+    The user was working elsewhere: hand the foreground back to that window."""
+    if not before or _pid(before) == _pid(hwnd):
+        return False
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(0.1)
+        now = int(user32.GetForegroundWindow() or 0)
+        if now and now != before and _pid(now) == _pid(hwnd) and user32.IsWindow(before):
+            return bool(user32.SetForegroundWindow(before))
+    return False
+
+
+def page_document(hwnd: int):
+    """The largest on-screen document of the window (a browser's page), or None."""
+    docs = [h for h in controls(hwnd, role="document") if h["on_screen"]]
+    if not docs:
+        return None
+    return max(docs, key=lambda h: h["bounds"][2] * h["bounds"][3])
+
+
 def cmd_click(a) -> dict:
-    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
-    extra = {}
+    extra, el = {}, None
     if a.name:
-        point, extra = _target(a, hwnd)
+        hwnd = resolve(a.window, a.app)
+        point, extra, el = _target(a, hwnd)
         if point is None:
-            return {"ok": False, **info, **extra}
-    else:
+            return {"ok": False, "window_id": hwnd, "title": _text(hwnd), **extra}
+        if not (a.real or a.right or a.double):
+            title, before_fg = _text(hwnd), int(user32.GetForegroundWindow() or 0)
+            how = background_act(hwnd, el, point, a.glide)
+            if how:
+                out = {"ok": True, "window_id": hwnd, "title": title, **extra, "clicked": list(point),
+                       "via": f"ui automation ({how})", "mouse": "untouched"}
+                if how == "pending":
+                    out["hint"] = "the control is still busy: a dialog may have opened; read the window"
+                elif a.wait_change:
+                    out.update(_wait_change(hwnd, title, before_fg, a.wait_change))
+                return out
+            extra["via"] = "the real mouse (the control takes no background click)"
+    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
+    if not a.name:
         point = bounds_center(a.bounds) if a.bounds else parse_point(a.at)
     rect = _rect(hwnd)
     if not inside(point, rect):
@@ -713,13 +836,37 @@ def cmd_click(a) -> dict:
 
 
 def cmd_type(a) -> dict:
+    if a.name and not (a.real or a.enter):
+        hwnd = resolve(a.window, a.app)
+        role, nth = a.role, getattr(a, "nth", 1)
+        a.role, a.nth = a.role or "edit", 1
+        point, extra, el = _target(a, hwnd)
+        if point is None:
+            return {"ok": False, "window_id": hwnd, "title": _text(hwnd), **extra}
+        before = _in_thread(el.value)
+        if isinstance(before, str):
+            text = a.text if a.replace else before + a.text
+            pointer = show_pointer(hwnd, point, 0.35)
+            fg = int(user32.GetForegroundWindow() or 0)
+            try:
+                done = _in_thread(lambda: el.set_value(text))
+                if done is True and pointer:
+                    pointer.ring(*point)
+                give_focus_back(fg, hwnd)
+            finally:
+                if pointer:
+                    pointer.close()
+            if done is True:
+                return {"ok": True, "window_id": hwnd, "title": _text(hwnd), **extra, "typed": len(a.text),
+                        "via": "ui automation (value)", "mouse": "untouched"}
+        a.role, a.nth = role, nth
     hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
     if not info["front"]:
         return {"ok": False, **info, "error": "the window would not come forward; nothing was typed"}
     extra = {}
     if a.name:
         a.role, a.nth = a.role or "edit", 1
-        point, extra = _target(a, hwnd)
+        point, extra, _ = _target(a, hwnd)
         if point is None:
             return {"ok": False, **info, **extra}
         glide(point, 0.35, watch=not a.no_yield)
@@ -740,7 +887,29 @@ def cmd_type(a) -> dict:
     return out
 
 
+SCROLL_STEPS_PER_TICK = 6      # ScrollPattern small steps that make one wheel notch
+BACK_NAMES = ("back", "vissza", "zuruck", "precedent", "atras", "indietro", "wstecz", "spat")
+
+
 def cmd_scroll(a) -> dict:
+    ticks = a.down or a.up
+    if not (a.real or a.at):
+        hwnd = resolve(a.window, a.app)
+        doc = page_document(hwnd)
+        if doc:
+            x, y, w, h = doc["bounds"]
+            point = (x + w // 2, y + h * 3 // 5)
+            pointer = show_pointer(hwnd, point, a.glide)
+            try:
+                done = _in_thread(lambda: doc["_el"].scroll(ticks * SCROLL_STEPS_PER_TICK, down=bool(a.down)),
+                                  timeout=15)
+            finally:
+                if pointer:
+                    pointer.close(linger=0.3)
+            if done is True:
+                return {"ok": True, "window_id": hwnd, "title": _text(hwnd),
+                        "scrolled": ("down" if a.down else "up"), "ticks": ticks,
+                        "via": "ui automation (scroll)", "mouse": "untouched"}
     hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
     if not info["front"]:
         return {"ok": False, **info, "error": "the window would not come forward; nothing was scrolled"}
@@ -749,7 +918,6 @@ def cmd_scroll(a) -> dict:
     if not inside(point, (l, t, r, b)):
         return {"ok": False, **info, "error": f"{list(point)} is outside the window {[l, t, r, b]}"}
     glide(point, a.glide, watch=not a.no_yield)
-    ticks = a.down or a.up
     delta = -120 if a.down else 120
     for _ in range(ticks):
         user32.mouse_event(MOUSE_WHEEL, 0, 0, delta, 0)
@@ -768,6 +936,27 @@ def cmd_key(a) -> dict:
     if a.wait_change:
         out.update(_wait_change(hwnd, info["title"], before_fg, a.wait_change))
     return out
+
+
+def cmd_back(a) -> dict:
+    """The browser's Back button, pressed in the background; Alt+Left if there is none."""
+    hwnd = resolve(a.window, a.app)
+    title, before_fg = _text(hwnd), int(user32.GetForegroundWindow() or 0)
+    page = page_of(hwnd)
+    buttons = [h for h in controls(hwnd, role="button")
+               if h["on_screen"] and (not page or is_chrome(h, page))
+               and uia.fold(h["name"]).startswith(BACK_NAMES)]
+    if buttons and not a.real:
+        x, y, w, h = buttons[0]["bounds"]
+        how = background_act(hwnd, buttons[0]["_el"], (x + w // 2, y + h // 2), 0.35)
+        if how:
+            out = {"ok": True, "window_id": hwnd, "title": title, "via": f"ui automation ({how})",
+                   "mouse": "untouched"}
+            if a.wait_change:
+                out.update(_wait_change(hwnd, title, before_fg, a.wait_change))
+            return out
+    a.keys = "alt+left"
+    return cmd_key(a)
 
 
 # ── When the user is in the way ──────────────────────────────────────────────
@@ -856,7 +1045,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true", help="in a browser, the tabs and toolbar too")
     s.set_defaults(fn=cmd_read)
 
-    s = sub.add_parser("click", help="glide the mouse there and click")
+    s = sub.add_parser("click", help="press a control: in the background by --name, else the mouse")
     win(s)
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--name", help="the control's name (part of it; case and accents ignored)")
@@ -869,6 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--wait-change", type=float, default=0, help="seconds to wait for a new title or window")
     s.add_argument("--glide", type=float, default=0.45, help="seconds the pointer takes to get there")
     s.add_argument("--no-yield", action="store_true", help="act even while the user is using the mouse")
+    s.add_argument("--real", action="store_true", help="with --name: the real mouse instead of the background")
     s.set_defaults(fn=cmd_click)
 
     s = sub.add_parser("type", help="type text (accents intact), optionally into a named field first")
@@ -880,6 +1070,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--enter", action="store_true", help="press Enter after the text")
     s.add_argument("--wait-change", type=float, default=0)
     s.add_argument("--no-yield", action="store_true")
+    s.add_argument("--real", action="store_true", help="click the field and type with the keyboard")
     s.set_defaults(fn=cmd_type)
 
     s = sub.add_parser("scroll", help="glide over the window and turn the wheel")
@@ -890,6 +1081,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--at", help="X,Y (default: the middle of the window)")
     s.add_argument("--glide", type=float, default=0.35)
     s.add_argument("--no-yield", action="store_true")
+    s.add_argument("--real", action="store_true", help="the real mouse wheel instead of the background")
     s.set_defaults(fn=cmd_scroll)
 
     s = sub.add_parser("key", help="a key or combination to the window, e.g. alt+left")
@@ -898,6 +1090,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--wait-change", type=float, default=0)
     s.add_argument("--no-yield", action="store_true")
     s.set_defaults(fn=cmd_key)
+
+    s = sub.add_parser("back", help="the browser's Back button, in the background")
+    win(s)
+    s.add_argument("--wait-change", type=float, default=3)
+    s.add_argument("--no-yield", action="store_true")
+    s.add_argument("--real", action="store_true", help="press Alt+Left instead")
+    s.set_defaults(fn=cmd_back)
     return p
 
 

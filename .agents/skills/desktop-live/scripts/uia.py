@@ -9,6 +9,7 @@ process is enough.
 from __future__ import annotations
 
 import ctypes
+import time
 import unicodedata
 from ctypes import wintypes
 
@@ -44,6 +45,8 @@ TREE_DESCENDANTS = 4
 UIA_NAME = 30005
 UIA_CONTROL_TYPE = 30003
 UIA_SCROLL_ITEM_PATTERN = 10017
+PATTERN_INVOKE, PATTERN_VALUE, PATTERN_SCROLL, PATTERN_EXPAND = 10000, 10002, 10004, 10005
+PATTERN_SELECTION_ITEM, PATTERN_TOGGLE, PATTERN_LEGACY = 10010, 10015, 10018
 VT_BSTR, VT_I4 = 8, 3
 MATCH_IGNORE_CASE, MATCH_SUBSTRING = 1, 2
 
@@ -134,22 +137,104 @@ class Element:
         _call(self.ptr, 43, (ctypes.POINTER(wintypes.RECT),), ctypes.byref(r))
         return r.left, r.top, r.right, r.bottom
 
-    def scroll_into_view(self) -> bool:
+    def _pattern(self, pattern_id: int) -> int | None:
         pattern = ctypes.c_void_p()
         try:
             _call(self.ptr, 16, (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)),
-                  UIA_SCROLL_ITEM_PATTERN, ctypes.byref(pattern))   # GetCurrentPattern
+                  pattern_id, ctypes.byref(pattern))                 # GetCurrentPattern
         except OSError:
-            return False
-        if not pattern.value:
+            return None
+        return pattern.value or None
+
+    def _use(self, pattern_id: int, index: int, argtypes: tuple = (), *args) -> bool:
+        """Call one method of a control pattern; False when the control lacks it."""
+        pattern = self._pattern(pattern_id)
+        if not pattern:
             return False
         try:
-            _call(pattern.value, 3, ())  # IUIAutomationScrollItemPattern::ScrollIntoView
+            _call(pattern, index, argtypes, *args)
             return True
         except OSError:
             return False
         finally:
-            _release(pattern.value)
+            _release(pattern)
+
+    def scroll_into_view(self) -> bool:
+        return self._use(UIA_SCROLL_ITEM_PATTERN, 3)                 # ScrollItem::ScrollIntoView
+
+    def act(self, web: bool = False) -> str | None:
+        """Do what a click on this control does, without the mouse and without
+        bringing its window forward. Returns the pattern used, or None when the
+        control offers none (then only a real click will do).
+
+        web: the control is in a Chromium browser (Edge, Chrome). There
+        DoDefaultAction comes first for every role: Chromium's Invoke, Toggle
+        and Select also bring the browser window forward, taking the focus
+        from whatever the user is working in."""
+        role = self.role
+        if role == "checkbox":
+            order = ("toggle", "invoke", "legacy")
+        elif role in ("tabitem", "listitem", "radio", "treeitem", "dataitem"):
+            order = ("select", "invoke", "legacy")
+        elif role in ("combobox", "splitbutton", "menu"):
+            order = ("expand", "invoke", "legacy")
+        else:
+            order = ("invoke", "legacy")
+        if web:
+            order = ("legacy",) + tuple(o for o in order if o != "legacy")
+        calls = {"invoke": (PATTERN_INVOKE, 3), "toggle": (PATTERN_TOGGLE, 3),
+                 "select": (PATTERN_SELECTION_ITEM, 3), "expand": (PATTERN_EXPAND, 3),
+                 "legacy": (PATTERN_LEGACY, 4)}                     # LegacyIAccessible::DoDefaultAction
+        for name in order:
+            if self._use(*calls[name]):
+                return name
+        return None
+
+    def value(self) -> str | None:
+        """The text of a field (ValuePattern), or None when it has none."""
+        pattern = self._pattern(PATTERN_VALUE)
+        if not pattern:
+            return None
+        out = ctypes.c_void_p()
+        try:
+            _call(pattern, 4, (ctypes.POINTER(ctypes.c_void_p),), ctypes.byref(out))   # get_CurrentValue
+            return ctypes.wstring_at(out.value) if out.value else ""
+        except OSError:
+            return None
+        finally:
+            if out.value:
+                oleaut32.SysFreeString(out)
+            _release(pattern)
+
+    def set_value(self, text: str) -> bool:
+        """Put text into a field (ValuePattern), replacing what was there."""
+        pattern = self._pattern(PATTERN_VALUE)
+        if not pattern:
+            return False
+        bstr = oleaut32.SysAllocString(text)
+        try:
+            _call(pattern, 3, (ctypes.c_void_p,), bstr)               # IUIAutomationValuePattern::SetValue
+            return True
+        except OSError:
+            return False
+        finally:
+            oleaut32.SysFreeString(bstr)
+            _release(pattern)
+
+    def scroll(self, steps: int, down: bool = True, pause: float = 0.03) -> bool:
+        """Scroll this container a small step at a time (ScrollPattern), so it reads as a smooth scroll."""
+        pattern = self._pattern(PATTERN_SCROLL)
+        if not pattern:
+            return False
+        try:
+            for _ in range(steps):
+                _call(pattern, 3, (ctypes.c_int, ctypes.c_int), 2, 4 if down else 1)   # Scroll(NoAmount, Small±)
+                time.sleep(pause)
+            return True
+        except OSError:
+            return False
+        finally:
+            _release(pattern)
 
     def find_all(self, condition: int) -> list["Element"]:
         array = ctypes.c_void_p()

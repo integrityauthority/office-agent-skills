@@ -1,19 +1,19 @@
 ---
 name: desktop-live
-description: Act on Windows desktop windows in one call each — find a link, button or field by its name and click it with the real, visible mouse (scrolled into view if needed), read the text on screen without a screenshot, type text with accents intact, scroll, press keys, bring a window to the front and lay windows out with the agent's own window on the left. Use with or instead of computer_use for web pages in the user's own browser and for desktop apps, when a click fails with foreground_unavailable or lands in the wrong window, when an app has several windows (ambiguous_window_target), when a capture's element list is cut off, for a demo where viewers should see the pointer move, and to arrange windows beside the agent. Do NOT use to edit Office documents (office-live does that), for images and charts (capture with computer_use), or on macOS or Linux.
+description: Act on Windows desktop windows in one call each — find a link, button or field by its name and press it in the background through UI Automation, with the agent's own blue pointer showing where while the user keeps their mouse and focus (the real mouse only where a control needs it), read the text on screen without a screenshot, type text with accents intact, scroll, press keys, bring a window to the front and lay windows out with the agent's own window on the left. Use with or instead of computer_use for web pages in the user's own browser and for desktop apps, when a click fails with foreground_unavailable or lands in the wrong window, when an app has several windows (ambiguous_window_target), when a capture's element list is cut off, for a demo where viewers should see the pointer move, and to arrange windows beside the agent. Do NOT use to edit Office documents (office-live does that), for images and charts (capture with computer_use), or on macOS or Linux.
 license: MIT
 compatibility: Windows 10 or 11 with Python 3.10+. Standard library only.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   author: Integritás Hatóság
 ---
 
 # desktop-live
 
 `scripts/winctl.py` does the parts of desktop control that cost an agent the
-most round trips: finding the control to click, getting its window in front,
-clicking it with the real pointer, and telling whether anything happened.
-Each command is one `terminal` call and prints one JSON line.
+most round trips: finding the control to click, pressing it, and telling
+whether anything happened. Each command is one `terminal` call and prints one
+JSON line.
 
 ```bash
 W="${HERMES_SKILL_DIR}/scripts/winctl.py"      # or the path this skill is installed at
@@ -22,7 +22,7 @@ python "$W" read 15865618                      # the text and controls on screen
 python "$W" click 15865618 --name "Tovább" --wait-change 5
 python "$W" type 15865618 "Árvíztűrő tükörfúrógép" --name "Keresés" --enter --wait-change 5
 python "$W" scroll 15865618 --down 5
-python "$W" key 15865618 alt+left --wait-change 3
+python "$W" back 15865618                      # the browser's Back button
 ```
 
 `WINDOW` is a `window_id` (a window handle, from `windows` or a computer_use
@@ -39,9 +39,9 @@ hundred tokens instead of the 5–8 thousand of a capture.
 
 - **Know what to click → `click --name`.** One call finds it (part of the
   name; case and accents ignored, so `tovabb` finds „Tovább”), scrolls it into
-  view when it is further down the page, brings the window forward, glides
-  the pointer there and clicks. `--nth 2` takes the second match in reading
-  order, `--role link|button|menuitem|tabitem|...` narrows it.
+  view when it is further down the page, and presses it. `--nth 2` takes the
+  second match in reading order, `--role link|button|menuitem|tabitem|...`
+  narrows it.
 - **Need to know what is there → `read`.** The text and controls on screen,
   top to bottom, as lines (`[link] Tovább`). In a browser only the page, not
   the tabs and toolbar.
@@ -53,6 +53,22 @@ hundred tokens instead of the 5–8 thousand of a capture.
   `sleep`s: `click --name … && sleep 2 && scroll … && key … alt+left`. Each
   step stops the chain when it fails.
 
+## In the background: the user keeps their mouse
+
+`click --name`, `type --name` (without `--enter`), `scroll` and `back` work
+through UI Automation: the link is followed, the button pressed, the box
+ticked, the field filled and the page scrolled without the mouse and without
+bringing the window forward. A blue pointer of winctl's own glides to the
+control and rings where it "clicks", so viewers can follow; the user's mouse
+pointer stays where it is and they can go on working in another window. The
+reply says `"via": "ui automation (...)"` and `"mouse": "untouched"`.
+
+Only where that is not possible does winctl use the real mouse and keyboard,
+bringing the window forward first: a control that offers no such action
+(`"via": "the real mouse ..."`), `--at`/`--bounds`, `--double`, `--right`,
+`type --enter`, `key`, and `--real` on any command. Then the rules of
+"When the user clicks elsewhere" apply.
+
 ## Results
 
 - `"changed": true` with `title_after` (given `--wait-change SEC`): the page
@@ -62,7 +78,8 @@ hundred tokens instead of the 5–8 thousand of a capture.
 - `"error"` with `"hint"`: nothing was done; the hint says what to do next.
 ## When the user clicks elsewhere
 
-The user using their own computer is normal, not an error. winctl waits for
+This concerns the real mouse and keyboard only; background actions do not
+wait for the user. The user using their own computer is normal, not an error. winctl waits for
 a pause in their mouse and keyboard use (up to about 8 seconds), tries once
 more, and only then gives up, with `"blocked_by_user": true`, an `ask_user`
 question, and the agent's taskbar button flashing. That happens when the user
@@ -97,10 +114,11 @@ view the whole time.
 | `windows [--app EXE] [--title TEXT]` | Visible top-level windows, front first. |
 | `read WINDOW [--limit 80] [--all]` | Text and controls on screen, in reading order. |
 | `find WINDOW --name TEXT [--role R] [--all]` | Matching controls with `bounds`, page before browser chrome. |
-| `click WINDOW --name TEXT [--role R] [--nth N]` | Finds, scrolls into view, glides there, clicks. |
+| `click WINDOW --name TEXT [--role R] [--nth N]` | Finds, scrolls into view, presses it in the background (`--real`: the mouse). |
 | `click WINDOW --bounds X,Y,W,H \| --at X,Y` | Clicks a capture's element or a point. `--double`, `--right`, `--wait-change SEC`. |
-| `type WINDOW TEXT [--name FIELD] [--replace] [--enter]` | Clicks the field (default role edit), types; accents intact. |
-| `scroll WINDOW --down N \| --up N [--at X,Y]` | Glides over the window and turns the wheel N notches. |
+| `type WINDOW TEXT [--name FIELD] [--replace] [--enter]` | Fills the field (default role edit) in the background; with `--enter` or `--real` clicks it and types. Accents intact. |
+| `scroll WINDOW --down N \| --up N [--at X,Y]` | Scrolls the page N wheel notches in the background; `--at`/`--real`: the wheel. |
+| `back WINDOW [--wait-change SEC]` | The browser's Back button in the background; Alt+Left where there is none. |
 | `key WINDOW KEYS [--wait-change SEC]` | `alt+left`, `ctrl+f`, `pagedown`, `enter`, `f5`, letters and digits. |
 | `front WINDOW` | Brings it to the front; `"front": false` says who holds it. |
 | `layout [--agent TITLE] [--frac F]` | The agent's window on the left; prints the area to its right. |
@@ -112,5 +130,5 @@ view the whole time.
 - Click only what the user asked for. A link or button may submit, send,
   delete or buy: confirm with the user before such a click, as with any
   other tool. Never type passwords; stop at a CAPTCHA.
-- The pointer is the user's: winctl moves it, and steps back while the user
-  is using it. Say so before a series of clicks while the user is working.
+- The mouse is the user's: prefer the background commands. Before a series
+  of real-mouse clicks (`--real`, `--at`) while the user is working, say so.

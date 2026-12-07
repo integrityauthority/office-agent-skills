@@ -125,3 +125,41 @@ def test_cli_reports_an_unknown_window_as_json(capsys):
     assert winctl.main(["front", "no window has this title 7f3a"]) == 3
     out = capsys.readouterr().out
     assert '"ok": false' in out and "no visible window" in out
+
+
+class _FakeElement(winctl.uia.Element):
+    """An element whose patterns are a dict: which calls succeed."""
+
+    def __init__(self, role, works):
+        self.ptr, self._role, self.works, self.tried = 0, role, works, []
+
+    role = property(lambda self: self._role)
+
+    def _use(self, pattern_id, index, argtypes=(), *args):
+        self.tried.append(pattern_id)
+        return pattern_id in self.works
+
+
+def test_act_prefers_default_action_in_browsers_and_falls_back():
+    u = winctl.uia
+    box = _FakeElement("checkbox", {u.PATTERN_TOGGLE, u.PATTERN_LEGACY})
+    assert box.act() == "toggle"
+    web = _FakeElement("checkbox", {u.PATTERN_TOGGLE, u.PATTERN_LEGACY})
+    assert web.act(web=True) == "legacy"               # Chromium's Toggle would steal the focus
+    link = _FakeElement("link", {u.PATTERN_INVOKE})
+    assert link.act(web=True) == "invoke" and link.tried == [u.PATTERN_LEGACY, u.PATTERN_INVOKE]
+    assert _FakeElement("button", set()).act() is None  # only a real click will do
+
+
+def test_hits_keep_their_element_but_print_without_it():
+    hit = {"role": "link", "name": "Tovább", "bounds": [1, 2, 3, 4], "on_screen": True, "_el": object()}
+    assert "_el" not in winctl.public(hit)
+    assert "_el" not in winctl._numbered([hit])[0]
+
+
+def test_back_and_real_are_on_the_command_line():
+    p = winctl.build_parser()
+    assert p.parse_args(["back", "123"]).fn is winctl.cmd_back
+    assert p.parse_args(["click", "123", "--name", "x", "--real"]).real
+    assert p.parse_args(["scroll", "123", "--down", "2", "--real"]).real
+    assert winctl.uia.fold("Vissza (Alt+Bal nyíl)").startswith(winctl.BACK_NAMES)
