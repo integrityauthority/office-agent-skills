@@ -201,6 +201,10 @@ def _cell(value) -> str:
         if 1900 <= value <= 2100:                      # a year: 2021, not 2 021
             return str(value)
         return f"{value:,}".replace(",", " ")         # 25 276, as Hungarian writes it
+    if isinstance(value, float):
+        whole, _, frac = f"{value:,.10g}".partition(".")
+        whole = whole.replace(",", " ")
+        return whole + ("," + frac if frac else "")        # 2,4 and 12 345,67
     return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
 
@@ -225,17 +229,24 @@ def _in_table(rng) -> bool:
 
 def _word_find(doc, needle, start=0):
     """The range of the first match of needle at or after start, or None.
-    Word's own Find (case ignored), then an accent-insensitive scan."""
+    Word's own Find: the phrase as written and as a whole word first, so
+    "Mutató" finds the table header, not "mutatóit" in the sentence above;
+    then case ignored, then part of a word; last an accent-insensitive scan."""
     if not needle:
         return None
-    rng = doc.Range(start, doc.Content.End)
-    find = rng.Find
-    find.ClearFormatting()
-    try:
-        if find.Execute(str(needle)[:200], False, False, False, False, False, True, 0):
-            return rng
-    except Exception:
-        pass
+    needle = str(needle)[:200]
+    single = not any(c.isspace() for c in needle)   # Word ignores whole-word for phrases
+    tries = ((True, True), (False, True), (True, False), (False, False)) if single \
+        else ((True, False), (False, False))
+    for match_case, whole in tries:
+        rng = doc.Range(start, doc.Content.End)
+        find = rng.Find
+        find.ClearFormatting()
+        try:
+            if find.Execute(needle, match_case, whole, False, False, False, True, 0):
+                return rng
+        except Exception:
+            pass
     want = fold(needle)
     paragraphs = doc.Paragraphs
     for i in range(1, min(paragraphs.Count, 4000) + 1):
@@ -271,11 +282,18 @@ def _anchor_word(t: Target, after, before, where):
                 except Exception:
                     pass
             if stops:
-                pos = doc.Range(min(stops), min(stops)).Paragraphs(1).Range.Start
-                # Above the empty lines that keep the signature apart.
+                stop = doc.Range(min(stops), min(stops))
+                # A signature laid out as a table starts at its table.
+                pos = stop.Tables(1).Range.Start if _in_table(stop) else stop.Paragraphs(1).Range.Start
+                # Above the empty lines that keep the signature apart, but not
+                # into a table above them: its cell marks read as empty too.
                 while pos > 0:
-                    prev = doc.Range(pos - 1, pos).Paragraphs(1).Range
-                    if prev.Text.strip("\r\x07 \v"):
+                    mark = doc.Range(pos - 1, pos)
+                    prev = mark.Paragraphs(1).Range
+                    # A table's end-of-row mark (\r\x07) is not an empty line,
+                    # and Range.Tables does not always count it as the table.
+                    if "\x07" in (mark.Text or "") + (prev.Text or "") or _in_table(mark) \
+                            or prev.Text.strip("\r\x07 \v"):
                         break
                     pos = prev.Start
                 return pos, "end of the text, above the signature"
@@ -335,6 +353,12 @@ def _insert_word(t: Target, parts, after, before, where):
     import outlook
     doc = t.doc
     at, how = _anchor_word(t, after, before, where)
+    # A place right before a table is the table's first cell to Word: text
+    # inserted there went into cell A1. Make an empty paragraph above the
+    # table and write into that.
+    spacer = _table_starts_at(doc, at)
+    if spacer:
+        at = _paragraph_before_table(doc, at)
     start, pos = at, at
     mark = t.kind == "mail" and ai_mark.enabled()       # Word marks its own revisions
     counts = {"paragraphs": 0, "tables": 0}
@@ -345,8 +369,42 @@ def _insert_word(t: Target, parts, after, before, where):
         else:
             pos = _word_table(doc, pos, value, mark=mark, mail=t.kind == "mail")
             counts["tables"] += 1
+    # The empty paragraph made above a table goes again, unless the last thing
+    # written is a table: two tables with nothing between them become one.
+    if spacer and parts and parts[-1][0] != "table":
+        rest = doc.Range(pos, pos + 1)
+        if rest.Text == "\r":
+            rest.Delete()
     return {"ok": True, "host": t.kind, "where": how, "inserted": counts,
             "now": _around(doc, start, pos, mail=t.kind == "mail")}
+
+
+def _table_starts_at(doc, at) -> bool:
+    """Whether a table begins exactly at position at. Not just "in a table":
+    the place right after a table also counts as in it."""
+    rng = doc.Range(at, at)
+    if not _in_table(rng):
+        return False
+    try:
+        return rng.Tables(1).Range.Start == at
+    except Exception:
+        return False
+
+
+def _paragraph_before_table(doc, at):
+    """An empty paragraph just above the table that starts at at; its start."""
+    if at > 0:
+        doc.Range(at - 1, at - 1).InsertAfter("\r")     # splits the paragraph above
+        return at
+    # A table at the very top: Split refuses row 1, so add an empty first row
+    # and turn just that row into text, which leaves a paragraph above.
+    table = doc.Range(0, 0).Tables(1)
+    table.Rows.Add(table.Rows(1))
+    row = table.Rows(1).ConvertToText(1)                # wdSeparateByTabs
+    row.Text = ""
+    if doc.Range(0, 1).Text != "\r":
+        doc.Range(0, 0).InsertBefore("\r")
+    return 0
 
 
 def _remove_word(t: Target, contains, what, every):
@@ -367,14 +425,26 @@ def _remove_word(t: Target, contains, what, every):
                 continue
             span = rng.Rows(1).Range
         else:
-            span = rng.Cells(1).Range if in_table else rng.Paragraphs(1).Range
+            span = rng.Paragraphs(1).Range
+            if in_table:
+                cell = rng.Cells(1).Range
+                if cell.Paragraphs.Count == 1:
+                    span = cell                                     # the cell's only text
+                elif span.End >= cell.End:
+                    # The cell's last paragraph: its end-of-cell mark stays,
+                    # so the paragraph mark before it goes instead.
+                    span = doc.Range(span.Start - 1, span.End - 1)
+            elif span.Start > 0 and _table_starts_at(doc, span.End):
+                # Right before a table Word keeps the paragraph mark: take the
+                # one before it, or an empty line stays above the table.
+                span = doc.Range(span.Start - 1, span.End - 1)
         texts.append(" ".join((span.Text or "").replace("\x07", " ").split())[:120])
         begin = span.Start
         if what == "table":
             rng.Tables(1).Delete()
         elif what == "row":
             rng.Rows(1).Delete()
-        elif in_table:
+        elif in_table and span.End >= rng.Cells(1).Range.End:
             span.Text = ""
         else:
             span.Delete()
@@ -398,10 +468,14 @@ def _word_tables(doc, which):
             raise OfficeError(f"there is no table {which}: the document has {count}",
                               "tables count from 1 in reading order")
         return doc.Tables(which)
-    rng = _word_find(doc, which)
-    if rng is None or not _in_table(rng):
-        raise OfficeError(f"no table contains {which!r}", f"the document has {count} table(s)")
-    return rng.Tables(1)
+    want = fold(which)
+    for i in range(1, count + 1):
+        table = doc.Tables(i)
+        if want and want in fold(table.Range.Text or ""):
+            return table
+    raise OfficeError(f"no table contains {which!r}",
+                      f"the document has {count} table(s): give a word from a cell, "
+                      "or the number, table=1 for the first")
 
 
 def _table_rows(get_text, nrows, ncols, limit=15):

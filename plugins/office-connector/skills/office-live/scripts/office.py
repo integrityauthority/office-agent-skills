@@ -1101,6 +1101,8 @@ def replace_all(doc, pairs, match_case=True):
             "long_pattern": long_pattern,
             "complete": visible_after == 0,
         })
+        if mail:
+            rows[-1]["host"] = "mail"
     return rows
 
 

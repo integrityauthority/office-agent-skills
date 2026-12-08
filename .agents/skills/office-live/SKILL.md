@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.8.2"
+  version: "2.8.3"
   author: Integritás Hatóság
 ---
 
@@ -261,9 +261,12 @@ point", "the 2021 figure is 3 197". Three helpers do it in every app, on a
 Word document, an open Outlook draft or meeting (what `new_mail`, `reply`,
 `forward` or `current_mail()` gave, or `None` for the one on screen), a
 PowerPoint presentation or slide, an Excel workbook or sheet. The place is
-named by a phrase of its text (case and accents ignored), never by counting
-paragraphs; each answers with the text around the change, so no second call
-is needed to check it.
+named by a phrase of its text, never by counting paragraphs. A whole word as
+written wins over part of a longer word ("Mutató" finds the table header, not
+"mutatóit"), then case and accents are ignored. Each answers with the text
+around the change, so no second call is needed to check it. A paragraph that
+sits right before a table is handled: the new text goes between the two, not
+into the first cell, and removing it leaves no empty line.
 
 ```python
 m = current_mail()                                   # or the m new_mail returned
@@ -276,14 +279,18 @@ insert_content(pres, text="Új pont", after="Első pont")   # PowerPoint: the ne
 insert_content(pres, table=rows, slide=2)            # a table shape on slide 2
 insert_content(wb, table=rows, sheet="Összesítő")    # Excel: below the data, header bold
 edit_table(doc, table="Mutató", cells={(2, 2): 25277}, add_rows=[["Év", 2021]])
+edit_table(doc, table=1, cells={"B3": 9150})         # or the table's number, from 1
 remove_content(m, contains="alsó becslés")           # that paragraph; what="row"|"table"
 ```
 
 `text=` is plain text (paragraphs on blank lines), `html=` simple HTML
 (headings, bold, italic, links, lists, `<table>`), `table=` rows with the
 header first (or a list of dicts). Numbers in tables are written the
-Hungarian way (`25 276`) and right-aligned. In Word the change is a tracked
-revision like every other edit; in a mail it gets the AI mark.
+Hungarian way (`25 276`, `2,4`; a year stays `2021`) and right-aligned. In
+Word with Track Changes on (or the AI mark on) the change is a tracked
+revision like every other edit; in a mail it gets the AI mark when that is on.
+Do not use `Paragraphs(n).Range.InsertParagraphAfter()` to add text after a
+paragraph that a table follows: Word puts it into the table's first cell.
 
 In an Outlook draft never use `Range.InsertFile` (it is refused: it puts the
 file on the draft as an attachment) or rebuild `HTMLBody` by hand (it resets

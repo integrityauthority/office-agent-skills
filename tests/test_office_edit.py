@@ -42,6 +42,8 @@ def test_nothing_to_insert_says_what_to_give():
 def test_cells_read_as_hungarian_numbers():
     assert edit._cell(6788333139) == "6 788 333 139"
     assert edit._cell(2021) == "2021" and edit._cell(9144).replace(" ", " ") == "9 144"
+    assert edit._cell(2.4) == "2,4" and edit._cell(-3.5) == "-3,5"
+    assert edit._cell(12345.67).replace(" ", " ") == "12 345,67"
     assert edit._cell(25276).replace(" ", " ") == "25 276"
     assert edit._cell(2.0) == "2" and edit._cell(None) == "" and edit._cell("a\tb") == "a b"
     assert edit._numeric("25 276") and edit._numeric("12,5%") and edit._numeric("100 Ft")
