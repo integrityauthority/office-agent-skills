@@ -8,12 +8,13 @@ There is one source of truth for every line here: ``.agents/skills/<skill>/``
 
     plugins/<plugin>/
       plugin.yaml, __init__.py      Hermes Agent (hand-written: the tool adapter)
-      plugin.json                   Agent Plugins 1.0 (Codex, Cursor, Copilot, VS Code, ...)
-      .claude-plugin/plugin.json    Claude Code
+      plugin.json                   Agent Plugins 1.0 (Codex and ChatGPT, Cursor, Copilot, VS Code, ...)
+      mcp.json                      Agent Plugins 1.0: its MCP servers, if it has any (see MCP_SERVERS)
+      .claude-plugin/plugin.json    Claude Code, MCP servers included
       skills/<skill>/               the skill itself: SKILL.md and scripts/, copied
 
-and ``.claude-plugin/marketplace.json`` at the repository root lists them for
-Claude Code. Hermes reads plugin.yaml and ignores plugin.json beside it, so
+``.claude-plugin/marketplace.json`` at the repository root lists them for
+Claude Code, and ``.agents/plugins/marketplace.json`` for Codex and ChatGPT. Hermes reads plugin.yaml and ignores plugin.json beside it, so
 the three never compete.
 
 The copies are not a design choice, they are what installers need: each one
@@ -41,6 +42,7 @@ REPOSITORY = "https://github.com/integrityauthority/office-agent-skills"
 AUTHOR = {"name": "Integritás Hatóság", "url": "https://github.com/integrityauthority"}
 LICENSE = "MIT"
 AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+AGENT_PLUGINS_MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 MARKETPLACE = {
     "name": "office-agent-skills",
     "description": "Agent skills for office work: read PDF, e-mail and Office files, work live in "
@@ -65,6 +67,87 @@ CATEGORIES = {
     "file-connector": "office",
     "github-connector": "github",
 }
+
+# The MCP servers a plugin starts, for the hosts that take tools from MCP
+# rather than from a Python adapter: Claude Code, and Codex and ChatGPT through
+# Agent Plugins' mcp.json. Hermes registers the same tools through plugin.yaml's
+# `provides_tools` and __init__.py; a server must offer exactly those (the
+# tests check). `script` is relative to the plugin root and runs on the user's
+# `python`; `env` lists the settings it reads, which Claude Code fills from
+# CLAUDE_EXTRA[plugin]["userConfig"].
+MCP_SERVERS = {
+    "office-connector": {
+        # The warm COM kernel Hermes runs as well: office_status, office_exec, office_reset.
+        "office-kernel": {
+            "script": "skills/office-live/scripts/office_kernel.py",
+            "env": ["OFFICE_LIVE_MARK_AI", "OFFICE_LIVE_MARK_COLOR"],
+        },
+    },
+}
+
+# What only a Claude Code manifest can say. userConfig is the counterpart of a
+# Hermes deployment setting: the user is asked when enabling the plugin, and
+# the value reaches the server's environment. Empty means what an unset
+# variable means.
+CLAUDE_EXTRA = {
+    "office-connector": {
+        "displayName": "Office Connector",
+        "userConfig": {
+            "OFFICE_LIVE_MARK_AI": {
+                "type": "string",
+                "title": "Mark the text the agent adds",
+                "description": "on: every text the agent writes into Word, Excel, PowerPoint or an Outlook "
+                               "draft is underlined for your review until you take the underline off. "
+                               "Empty or off: no mark.",
+                "default": "",
+            },
+            "OFFICE_LIVE_MARK_COLOR": {
+                "type": "string",
+                "title": "Colour of the mark",
+                "description": "#RRGGBB for the underline in Word, PowerPoint and Outlook. Empty: #0F9ED5.",
+                "default": "",
+            },
+        },
+        # The plugin's own code reaches no host: it talks to Office over COM on
+        # this machine. (Outlook itself syncs mail, as it always does.)
+        "network": {"hosts": []},
+    },
+}
+
+# What only Codex and ChatGPT read: extensions["com.openai"] in plugin.json.
+OPENAI_INTERFACE = {
+    "office-connector": {
+        "displayName": "Office Connector",
+        "shortDescription": "Work live in Word, Excel, PowerPoint and classic Outlook on Windows.",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "defaultPrompt": [
+            "What is open in Office right now?",
+            "Fix the spelling in my open Word document as tracked changes.",
+            "Draft a reply to the selected e-mail and open it for me to send.",
+        ],
+    },
+}
+
+
+def claude_mcp_servers(plugin: str) -> dict:
+    out = {}
+    for name, server in MCP_SERVERS.get(plugin, {}).items():
+        entry = {"command": "python", "args": ["${CLAUDE_PLUGIN_ROOT}/" + server["script"]]}
+        settings = CLAUDE_EXTRA.get(plugin, {}).get("userConfig", {})
+        env = {key: "${user_config.%s}" % key for key in server.get("env", []) if key in settings}
+        if env:
+            entry["env"] = env
+        out[name] = entry
+    return out
+
+
+def agent_plugins_mcp(plugin: str) -> dict:
+    """mcp.json: Agent Plugins expands ${PLUGIN_ROOT} in args, never in command."""
+    return {"$schema": AGENT_PLUGINS_MCP_SCHEMA, "mcpServers": {
+        name: {"type": "stdio", "command": "python", "args": ["${PLUGIN_ROOT}/" + server["script"]]}
+        for name, server in MCP_SERVERS.get(plugin, {}).items()}}
+
 
 # What travels from a skill directory. Anything else stays there.
 COPIED = ("SKILL.md", "scripts")
@@ -165,8 +248,16 @@ def manifests(plugin: str, keywords: list[str]) -> tuple[str, str]:
         "keywords": keywords,
     }
     agent_plugins = {"$schema": AGENT_PLUGINS_SCHEMA, **common}
+    if plugin in OPENAI_INTERFACE:
+        agent_plugins["extensions"] = {"com.openai": {"interface": {
+            **OPENAI_INTERFACE[plugin], "developerName": AUTHOR["name"], "websiteURL": common["homepage"]}}}
+    extra = dict(CLAUDE_EXTRA.get(plugin, {}))
+    display = {"displayName": extra.pop("displayName")} if "displayName" in extra else {}
+    claude = {"name": common["name"], **display, **common, **extra}
+    if plugin in MCP_SERVERS:
+        claude["mcpServers"] = claude_mcp_servers(plugin)
     return (json.dumps(agent_plugins, ensure_ascii=False, indent=2) + "\n",
-            json.dumps(common, ensure_ascii=False, indent=2) + "\n")
+            json.dumps(claude, ensure_ascii=False, indent=2) + "\n")
 
 
 def marketplace() -> str:
@@ -177,6 +268,20 @@ def marketplace() -> str:
                         "category": CATEGORIES[plugin]})
     data = {"name": MARKETPLACE["name"], "description": MARKETPLACE["description"],
             "owner": {"name": AUTHOR["name"]}, "plugins": entries}
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def codex_marketplace() -> str:
+    """.agents/plugins/marketplace.json, the marketplace Codex and ChatGPT read.
+    Source paths are relative to the repository root."""
+    entries = []
+    for plugin in PLUGINS:
+        entries.append({"name": read_manifest(plugin)["name"],
+                        "source": {"source": "local", "path": f"./plugins/{plugin}"},
+                        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                        "category": "Productivity"})
+    data = {"name": MARKETPLACE["name"], "interface": {"displayName": "Office Agent Skills"},
+            "plugins": entries}
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
@@ -216,6 +321,11 @@ def sync_plugin(drift: Drift, plugin: str, skill: str, keywords: list[str]):
     agent_plugins, claude = manifests(plugin, keywords)
     drift.text(agent_plugins, target / "plugin.json", f"{plugin}/plugin.json")
     drift.text(claude, target / ".claude-plugin" / "plugin.json", f"{plugin}/.claude-plugin/plugin.json")
+    if plugin in MCP_SERVERS:
+        drift.text(json.dumps(agent_plugins_mcp(plugin), ensure_ascii=False, indent=2) + "\n",
+                   target / "mcp.json", f"{plugin}/mcp.json")
+    else:
+        drift.remove(target / "mcp.json", f"{plugin}/mcp.json")
 
     if drift.problems == before:
         print(f"ok   {plugin} <- {skill} ({len(expected)} file(s), 3 manifests)")
@@ -234,6 +344,8 @@ def main() -> int:
     for plugin, (skill, keywords) in PLUGINS.items():
         sync_plugin(drift, plugin, skill, keywords)
     drift.text(marketplace(), ROOT / ".claude-plugin" / "marketplace.json", ".claude-plugin/marketplace.json")
+    drift.text(codex_marketplace(), ROOT / ".agents" / "plugins" / "marketplace.json",
+               ".agents/plugins/marketplace.json")
 
     print()
     if drift.problems:

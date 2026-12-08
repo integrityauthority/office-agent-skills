@@ -1,7 +1,8 @@
 {
   "name": "office-connector",
-  "version": "1.7.10",
-  "description": "Let Hermes work in Word, Excel, PowerPoint and classic Outlook. Drives the documents you have open, and writes a new report or letter in a window it opens for you rather than as a file in the background, so you watch it take shape. Word changes to your own documents arrive as tracked revisions you can accept or reject, and with OFFICE_LIVE_MARK_AI=on every text it adds is underlined for your review until you take the underline off. In Outlook it searches mail, calendar and contacts and composes messages and meetings, then opens them for you — it never sends or saves; you press Send. For a meeting it checks the attendees' free/busy and out-of-office days, finds times that suit everyone within working hours, picks a free meeting room big enough, adds a Teams link and a formatted description. Windows for now.",
+  "displayName": "Office Connector",
+  "version": "1.8.0",
+  "description": "Let your agent work in Word, Excel, PowerPoint and classic Outlook. Drives the documents you have open, and writes a new report or letter in a window it opens for you rather than as a file in the background, so you watch it take shape. Word changes to your own documents arrive as tracked revisions you can accept or reject, and with OFFICE_LIVE_MARK_AI=on every text it adds is underlined for your review until you take the underline off. In Outlook it searches mail, calendar and contacts and composes messages and meetings, then opens them for you — it never sends or saves; you press Send. For a meeting it checks the attendees' free/busy and out-of-office days, finds times that suit everyone within working hours, picks a free meeting room big enough, adds a Teams link and a formatted description. Windows for now.",
   "author": {
     "name": "Integritás Hatóság",
     "url": "https://github.com/integrityauthority"
@@ -17,5 +18,34 @@
     "outlook",
     "windows",
     "com"
-  ]
+  ],
+  "userConfig": {
+    "OFFICE_LIVE_MARK_AI": {
+      "type": "string",
+      "title": "Mark the text the agent adds",
+      "description": "on: every text the agent writes into Word, Excel, PowerPoint or an Outlook draft is underlined for your review until you take the underline off. Empty or off: no mark.",
+      "default": ""
+    },
+    "OFFICE_LIVE_MARK_COLOR": {
+      "type": "string",
+      "title": "Colour of the mark",
+      "description": "#RRGGBB for the underline in Word, PowerPoint and Outlook. Empty: #0F9ED5.",
+      "default": ""
+    }
+  },
+  "network": {
+    "hosts": []
+  },
+  "mcpServers": {
+    "office-kernel": {
+      "command": "python",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/skills/office-live/scripts/office_kernel.py"
+      ],
+      "env": {
+        "OFFICE_LIVE_MARK_AI": "${user_config.OFFICE_LIVE_MARK_AI}",
+        "OFFICE_LIVE_MARK_COLOR": "${user_config.OFFICE_LIVE_MARK_COLOR}"
+      }
+    }
+  }
 }

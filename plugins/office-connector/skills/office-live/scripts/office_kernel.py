@@ -13,7 +13,9 @@ alive for the whole session, so it doubles as a warm kernel:
   * only 3 tools are exported, so the tool catalog stays tiny.
 
 Runs on the Hermes venv's own interpreter: `mcp` and `pywin32` are already
-there, so deployment is this one file plus a config block.
+there, so deployment is this one file plus a config block. Claude Code starts
+it from the office-connector plugin's manifest (`mcpServers`), with the
+`python` on PATH, which then needs `mcp` and `pywin32` itself.
 
 COM threading
 -------------

@@ -4,20 +4,24 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.8.3"
+  version: "2.8.4"
   author: Integritás Hatóság
 ---
 
 # office-live
 
-Drives Word, Excel and PowerPoint through one file:
-`${HERMES_SKILL_DIR}/scripts/office.py`. Edit the window the user already has
+Drives Word, Excel and PowerPoint through one file, `scripts/office.py` in
+this skill's directory: `${HERMES_SKILL_DIR}` in Hermes, in Claude Code the
+base directory it gives when the skill loads, elsewhere the folder this
+SKILL.md is in. Edit the window the user already has
 open. When they ask you to open Word or Excel, start that application yourself.
 Edits appear in their window immediately. Word edits land as tracked revisions
 they can accept or reject.
 
 Everything runs on the interpreter Hermes already uses — pywin32 is installed
-there, so there is nothing to set up.
+there, so there is nothing to set up. In Claude Code, Codex and ChatGPT the
+office-connector plugin starts the same kernel with the `python` on the user's
+PATH, which needs pywin32 and `mcp` installed.
 
 ## Read in the background, write in front of the user
 
@@ -67,7 +71,25 @@ persistent namespace and the plugin's guard. `execute_code` also has no
 without the plugin — see the last section — and when it detects Hermes it
 tells you to come back here.)
 
-Through `tool_call`, `calls` is an array of objects and `arguments` an object:
+**In Claude Code, use the same three tools from the office-connector plugin's
+`office-kernel` MCP server** — listed as
+`mcp__plugin_office-connector_office-kernel__office_exec` (and `__office_status`,
+`__office_reset`); this skill calls them by their short names. If they are
+deferred, load them with tool search first. Do not run `office.py` through
+Bash and do not write your own `win32com` code in a Python one-off instead:
+both skip the warm connection, the persistent namespace and the guard. If the
+tools are not there even after a tool search, the server did not start: tell
+the user (`/mcp` shows why — usually a `python` without `mcp` or pywin32), and
+until it is fixed use the route in the last section.
+
+**In Codex and ChatGPT**, the office-connector plugin starts the same
+`office-kernel` MCP server from its `mcp.json`: use its `office_status`,
+`office_exec` and `office_reset` tools exactly as above, by whatever prefix
+the app gives them, and not `office.py` through a shell. If they are missing,
+tell the user that the plugin's MCP server is not running (the app's MCP
+settings show why), and until it is fixed use the route in the last section.
+
+Through Hermes' `tool_call`, `calls` is an array of objects and `arguments` an object:
 `{"calls": [{"name": "office_exec", "arguments": {"code": "..."}}]}`. Do not
 send either as a string with JSON in it. The extra layer of escaping is where
 calls break: a stray `}` or a `\xe9` makes the whole call invalid.
@@ -119,14 +141,16 @@ office_reset()                       # only after Office was closed and reopened
 office-connector plugin is missing: say so to the user and stop. Do not fall
 back to `execute_code` (it has no `win32com`) or to `terminal`.
 
-**Other agents without the plugin** (not Hermes) — this skill also ships
-standalone — import the module in their own Python that has pywin32. Same
-functions, but the namespace does not survive between calls, so do the
-whole read → modify → verify in one snippet:
+**Other agents without the plugin** (no office-connector plugin, in any
+host) — this skill also ships standalone — import the
+module in their own Python that has pywin32. Same functions, but the namespace
+does not survive between calls, so do the whole read → modify → verify in one
+snippet. `<skill dir>` is this skill's directory (`${HERMES_SKILL_DIR}` in
+Hermes, the base directory Claude Code gives when the skill loads):
 
 ```python
 import sys
-sys.path.insert(0, r"${HERMES_SKILL_DIR}/scripts")
+sys.path.insert(0, r"<skill dir>/scripts")
 from office import attach, OfficeError
 
 app, doc = attach("word")          # "word" | "excel" | "ppt"
@@ -378,8 +402,8 @@ because only Word has revisions.
 
 You are writing the script, so do the whole job in it: read, branch, loop, edit
 every match, verify, and `print()` only the summary. Intermediate values never
-enter your context, so a 200-row sweep costs the same as a one-liner. In
-Hermes the whole script goes into one `office_exec` call.
+enter your context, so a 200-row sweep costs the same as a one-liner. With
+the plugin (in any host) the whole script goes into one `office_exec` call.
 
 ```python
 # every heading in one pass, with proof — one tool call
@@ -796,6 +820,7 @@ connection warm for the whole session, so the attach cost is paid once.
 | `can not be converted to a COM object` | a string or the `(app, doc)` pair where Office wants an object | `ws.Range("A1:B5")`, not `"A1:B5"`; `doc`, not the pair. |
 | `never been saved to disk` | `backup()` on an untitled document | Nothing to back up. Make the edit and say it is still unsaved. |
 | A command-line answer carries `prefer` | you called `office.py` through `terminal` inside Hermes | Switch to `office_exec`; the same code runs there unchanged. |
+| No `office_exec` in Claude Code, even after tool search | the plugin's `office-kernel` MCP server did not start | Tell the user; `/mcp` shows the error (often `python` without `mcp` or pywin32). Meanwhile use the command line below. |
 
 ## Boundaries
 
@@ -820,14 +845,16 @@ the module in your own Python cannot** — once you hold the COM object, Python
 can call anything, so on that path these rules are enforced only by you
 following them. One more reason to stay on `office_exec`.
 
-## Without the Hermes plugin
+## Without the plugin
 
 Only for agents that do not have the `office_exec` tool — another agent, or
 this skill installed standalone. Inside Hermes with the plugin, these answer
-with a `prefer` note pointing back to `office_exec`.
+with a `prefer` note pointing back to `office_exec`; in Claude Code, Codex or
+ChatGPT with the plugin, use `office_exec` as well.
 
 Run with a Python that has pywin32 (`python -c "import win32com.client"`
-succeeds): `python ${HERMES_SKILL_DIR}/scripts/office.py`, shortened to
+succeeds): `python <skill dir>/scripts/office.py` (`${HERMES_SKILL_DIR}` in
+Hermes, the base directory Claude Code gives when the skill loads), shortened to
 `office.py` below. If no such Python exists, say so and stop; do not install
 packages on your own.
 

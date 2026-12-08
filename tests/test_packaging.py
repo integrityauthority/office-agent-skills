@@ -3,6 +3,7 @@ Hermes (plugin.yaml + __init__.py), Agent Plugins 1.0 (plugin.json), Claude
 Code (.claude-plugin/plugin.json), plus the marketplace at the root. These
 tests hold the packages to the rules each platform's loader enforces, so a
 store rejection is found here first."""
+import ast
 import json
 import re
 from pathlib import Path
@@ -105,3 +106,96 @@ def test_marketplace():
         assert source.is_dir()
         manifest = json.loads((source / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         assert manifest["name"] == entry["name"]           # entry name == manifest name
+
+
+
+
+def hermes_tools(plugin: str) -> set[str]:
+    manifest = (ROOT / "plugins" / plugin / "plugin.yaml").read_text(encoding="utf-8")
+    return set(re.findall(r"^  - (\w+)$", manifest.split("provides_tools:")[1].split("\n\n")[0], re.M))
+
+
+def kernel_tools(script: Path) -> set[str]:
+    """The tools an MCP server script registers: `for fn in (a, b, c): server.tool()(fn)`."""
+    build = next(node for node in ast.walk(ast.parse(script.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.FunctionDef) and node.name == "_build_server")
+    loop = next(node for node in ast.walk(build) if isinstance(node, ast.For))
+    return {element.id for element in loop.iter.elts}
+
+
+def server_scripts(root: Path, servers: dict, variable: str) -> list[Path]:
+    """The script each server runs, from its args, as a path inside the plugin."""
+    out = []
+    for name, server in servers.items():
+        assert server["command"] == "python", name
+        scripts = [a for a in server["args"] if a.endswith(".py")]
+        assert len(scripts) == 1, name
+        assert scripts[0].startswith(variable + "/"), "a path outside the plugin breaks on install"
+        script = root / scripts[0].removeprefix(variable + "/")
+        assert script.is_file(), script
+        out.append(script)
+    return out
+
+
+@pytest.mark.parametrize("plugin", sync_plugins.MCP_SERVERS)
+def test_claude_mcp_servers_offer_the_hermes_tools(plugin):
+    """Claude Code gets a plugin's tools from the MCP servers in its manifest,
+    Hermes from plugin.yaml. Both have to offer the same tools, from a script
+    the plugin directory ships."""
+    root = ROOT / "plugins" / plugin
+    claude = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    scripts = server_scripts(root, claude["mcpServers"], "${CLAUDE_PLUGIN_ROOT}")
+    assert set().union(*(kernel_tools(s) for s in scripts)) == hermes_tools(plugin)
+    # Every setting a server reads is one the user can set, and nothing else.
+    settings = claude.get("userConfig", {})
+    for server in claude["mcpServers"].values():
+        for key, value in server.get("env", {}).items():
+            assert value == "${user_config.%s}" % key and key in settings
+    for key, option in settings.items():
+        assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+        assert {"type", "title", "description"} <= set(option)
+        assert set(option) <= {"type", "title", "description", "required", "default", "sensitive"}
+
+
+@pytest.mark.parametrize("plugin", PLUGINS)
+def test_agent_plugins_mcp_json(plugin):
+    """Codex, ChatGPT and other Agent Plugins clients start the same servers
+    from mcp.json: stdio, ${PLUGIN_ROOT} in args only (never in command)."""
+    root = ROOT / "plugins" / plugin
+    path = root / "mcp.json"
+    if plugin not in sync_plugins.MCP_SERVERS:
+        assert not path.exists()
+        return
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert set(data) == {"$schema", "mcpServers"}
+    assert data["$schema"] == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+    for server in data["mcpServers"].values():
+        assert server["type"] == "stdio"
+        assert set(server) <= {"type", "command", "args", "env", "cwd"}
+        assert "${" not in server["command"]
+    scripts = server_scripts(root, data["mcpServers"], "${PLUGIN_ROOT}")
+    assert set().union(*(kernel_tools(s) for s in scripts)) == hermes_tools(plugin)
+    claude = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert set(data["mcpServers"]) == set(claude["mcpServers"])
+
+
+@pytest.mark.parametrize("plugin", sync_plugins.OPENAI_INTERFACE)
+def test_openai_interface(plugin):
+    data = json.loads((ROOT / "plugins" / plugin / "plugin.json").read_text(encoding="utf-8"))
+    interface = data["extensions"]["com.openai"]["interface"]
+    assert interface["displayName"] and interface["shortDescription"] and interface["developerName"]
+    assert interface["websiteURL"] == data["homepage"]
+    assert all(isinstance(p, str) and p for p in interface.get("defaultPrompt", []))
+
+
+def test_codex_marketplace():
+    """.agents/plugins/marketplace.json: the same plugins as the Claude Code
+    marketplace, each a local path from the repository root."""
+    data = json.loads((ROOT / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
+    assert data["name"] == sync_plugins.MARKETPLACE["name"]
+    assert [p["name"] for p in data["plugins"]] == list(PLUGINS)
+    for entry in data["plugins"]:
+        source = entry["source"]
+        assert source["source"] == "local" and source["path"].startswith("./") and ".." not in source["path"]
+        assert (ROOT / source["path"] / "plugin.json").is_file()
+        assert entry["policy"]["installation"] and entry["policy"]["authentication"] and entry["category"]

@@ -107,7 +107,7 @@ Claude Code marketplace lists the group as each plugin's `category`). Each
 plugin directory is one package that several platforms read at once, so the
 install is one command wherever you are:
 
-| Plugin | What it gives the agent | Hermes tools |
+| Plugin | What it gives the agent | Tools (Hermes; for `office-connector` also Claude Code, Codex and ChatGPT) |
 |---|---|---|
 | **Office and Microsoft 365** (`office`) | | |
 | `office-connector` | Work in the Word, Excel, PowerPoint and Outlook windows you have open, write new documents in front of you, and organise meetings in Outlook (free/busy, rooms, Teams) (Windows) | `office_status`, `office_exec`, `office_reset` |
@@ -130,13 +130,37 @@ lets Hermes' built-in `web_extract` read web pages without an API key.
 
 ```bash
 /plugin marketplace add integrityauthority/office-agent-skills
-/plugin install file-connector@office-agent-skills
+/plugin install office-connector@office-agent-skills
 ```
 
-**Codex, Cursor, GitHub Copilot, VS Code and other
+`office-connector` starts the same warm COM kernel Hermes uses as an MCP
+server, so `office_status`, `office_exec` and `office_reset` appear as tools
+(`mcp__plugin_office-connector_office-kernel__office_exec` and so on). It runs
+on the `python` on your PATH, which needs `pywin32` and `mcp`
+(`py -m pip install --user pywin32 mcp openpyxl`). When you enable the plugin,
+Claude Code asks for the two settings a Hermes deployment sets in its
+environment: whether to mark the text the agent adds (`OFFICE_LIVE_MARK_AI`)
+and in which colour (`OFFICE_LIVE_MARK_COLOR`). The other plugins carry their
+skill, and the agent runs its scripts from the terminal.
+
+**Codex and ChatGPT**: the repository is a marketplace for them too
+(`.agents/plugins/marketplace.json`).
+
+```bash
+codex plugin marketplace add integrityauthority/office-agent-skills
+```
+
+Then install `office-connector` from `/plugins` in Codex, or from the Plugins
+directory in the ChatGPT desktop app. Its `mcp.json` starts the same kernel,
+on the same `python`. The marking settings come from your environment, as in
+Hermes. ChatGPT on the web and on mobile cannot start a server on your
+machine: there only the skill applies.
+
+**Cursor, GitHub Copilot, VS Code and other
 [Agent Plugins](https://vercel.com/kb/guide/agent-plugins) clients**: each
 `plugins/<plugin>/` directory is an Agent Plugins 1.0 package (`plugin.json`
-plus `skills/`). Install it the way your client installs a plugin directory.
+plus `skills/`, and `mcp.json` where the plugin has an MCP server). Install it
+the way your client installs a plugin directory.
 
 **Any agent that reads [Agent Skills](https://agentskills.io)**: the skills
 themselves are in `.agents/skills/`, and inside each plugin under `skills/`.
@@ -157,10 +181,12 @@ it:
 ```
 plugins/<plugin>/
   plugin.yaml, __init__.py      Hermes (hand-written: the tool adapter)
-  plugin.json                   Agent Plugins 1.0
-  .claude-plugin/plugin.json    Claude Code
+  plugin.json                   Agent Plugins 1.0 (Codex and ChatGPT read extensions["com.openai"])
+  mcp.json                      Agent Plugins 1.0: its MCP servers (office-connector)
+  .claude-plugin/plugin.json    Claude Code, MCP servers and settings included
   skills/<skill>/               the skill, copied: SKILL.md and scripts/
-.claude-plugin/marketplace.json the Claude Code marketplace
+.claude-plugin/marketplace.json  the Claude Code marketplace
+.agents/plugins/marketplace.json the Codex and ChatGPT marketplace
 ```
 
 Hermes reads `plugin.yaml` and ignores the `plugin.json` beside it, so the
@@ -184,9 +210,12 @@ Install the **plugin** if you use Hermes: the tools appear in the tool
 catalogue where the model can see them, one warm COM connection serves the
 whole session, and there is no MCP server to wire up.
 
+For Office, install the **plugin** in Claude Code, Codex or the ChatGPT
+desktop app as well: there it brings the same three tools over MCP.
+
 Take the **skill** (or the plugin, which carries it) for anything else —
-Claude Code, Cursor, Codex — or when you want the instructions without the
-tools; there the agent runs the same scripts from its terminal. Note that a skill registered by
+the other skills outside Hermes, Cursor — or when you want the instructions
+without the tools; there the agent runs the same scripts from its terminal. Note that a skill registered by
 a plugin is deliberately left out of Hermes' `<available_skills>`, so inside
 Hermes the tools are what the agent discovers; the skill document rides along
 as reference material.
