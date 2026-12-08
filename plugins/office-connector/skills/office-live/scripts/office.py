@@ -685,8 +685,24 @@ def text_index(text):
     return index
 
 
-def final_text(rng):
+def in_mail_editor(obj) -> bool:
+    """Whether obj is a Word object of Outlook's mail editor, reached through
+    the Outlook guard. Such objects never get their Revisions read: a mail has
+    no tracked changes, and enumerating the editor's Revisions hung Outlook
+    for good (found by a step-by-step probe; every other table step ran)."""
+    if type(obj).__name__ != "_Guarded":
+        return False
+    try:
+        return bool(obj._is_word())
+    except Exception:
+        return False
+
+
+def final_text(rng, revisions=None):
     """The story's text as it will read once all revisions are ACCEPTED.
+
+    revisions=False reads the plain text: what a mail editor needs (see
+    in_mail_editor; None decides by that).
 
     This is the single most important function here. With Track Changes on, a
     replacement does NOT remove the old text — Word keeps those characters and
@@ -696,6 +712,10 @@ def final_text(rng):
     view is what makes verification honest under tracking.
     """
     text = rng.Text or ""
+    if revisions is None:
+        revisions = not in_mail_editor(rng)
+    if not revisions:
+        return text
     base = rng.Start
     cuts = []
     try:
@@ -723,17 +743,24 @@ def final_text(rng):
 def editable(doc):
     """The document behind what a model passes: the (app, doc) pair new_doc
     and attach return, or an Outlook draft (its editor, a Word document)."""
+    return _editable(doc)[0]
+
+
+def _editable(doc):
+    """(document, whether it is a mail editor)."""
     if isinstance(doc, tuple) and len(doc) == 2:
         doc = doc[1]
+    if in_mail_editor(doc):
+        return doc, True
     if doc_kind(doc) == "unknown":
         try:
             import edit
             target = edit.resolve(doc)
             if target.kind == "mail":
-                return target.doc
+                return target.doc, True
         except Exception:
             pass
-    return doc
+    return doc, False
 
 
 def doc_kind(doc):
@@ -797,7 +824,7 @@ def _shape_texts(shapes, out):
                 continue
 
 
-def text_chunks(doc, accepted=True):
+def text_chunks(doc, accepted=True, revisions=None):
     """Every piece of text in the document, whatever the application.
 
     Word    - one chunk per story (body, headers, footers, footnotes, ...).
@@ -813,7 +840,7 @@ def text_chunks(doc, accepted=True):
     if kind == "word":
         for story in stories(doc):
             try:
-                chunks.append(final_text(story) if accepted else (story.Text or ""))
+                chunks.append(final_text(story, revisions) if accepted else (story.Text or ""))
             except Exception:
                 continue
         return chunks
@@ -850,7 +877,7 @@ def text_chunks(doc, accepted=True):
     return chunks
 
 
-def count_text(doc, needle, match_case=True, accepted=True):
+def count_text(doc, needle, match_case=True, accepted=True, revisions=None):
     """Occurrences of `needle` anywhere in the document, in any application.
 
     accepted=True  -> count the text as it will read once Word revisions are
@@ -858,7 +885,7 @@ def count_text(doc, needle, match_case=True, accepted=True):
     accepted=False -> count raw characters, including Word's tracked deletions.
     """
     total = 0
-    for text in text_chunks(doc, accepted=accepted):
+    for text in text_chunks(doc, accepted=accepted, revisions=revisions):
         total += (text.count(needle) if match_case
                   else text.lower().count(needle.lower()))
     return total
@@ -1043,7 +1070,8 @@ def replace_all(doc, pairs, match_case=True):
     `complete` is never True while the old text is still visible, which is the
     guarantee raw before/after counting could not give under Track Changes.
     """
-    doc = editable(doc)
+    doc, mail = _editable(doc)
+    revisions = False if mail else None          # a mail editor: never its Revisions
     kind = doc_kind(doc)
     if kind == "unknown":
         raise OfficeError("replace_all does not know this document type",
@@ -1051,14 +1079,14 @@ def replace_all(doc, pairs, match_case=True):
                           "PowerPoint presentation")
     rows = []
     for old, new in pairs:
-        visible_before = count_text(doc, old, match_case, accepted=True)
+        visible_before = count_text(doc, old, match_case, accepted=True, revisions=revisions)
         if kind == "word":
             long_pattern = _replace_word(doc, old, new, match_case)
         elif kind == "excel":
             long_pattern = _replace_excel(doc, old, new, match_case)
         else:
             long_pattern = _replace_ppt(doc, old, new, match_case)
-        visible_after = count_text(doc, old, match_case, accepted=True)
+        visible_after = count_text(doc, old, match_case, accepted=True, revisions=revisions)
         raw_after = count_text(doc, old, match_case, accepted=False)
         rows.append({
             "host": kind,
@@ -1068,7 +1096,7 @@ def replace_all(doc, pairs, match_case=True):
             "visible_after": visible_after,
             "replaced": visible_before - visible_after,
             "in_revisions": max(0, raw_after - visible_after),
-            "inserted": count_text(doc, new, match_case, accepted=True),
+            "inserted": count_text(doc, new, match_case, accepted=True, revisions=revisions),
             "found": visible_before > 0,
             "long_pattern": long_pattern,
             "complete": visible_after == 0,
@@ -1107,7 +1135,8 @@ def probe(doc):
         joined = chr(31).join(parts)
         return {"host": "word", "name": doc.Name,
                 "paragraphs": doc.Paragraphs.Count,
-                "revisions": doc.Revisions.Count, "chars": len(body),
+                "revisions": 0 if in_mail_editor(doc) else doc.Revisions.Count,
+                "chars": len(body),
                 "stories": len(parts), "sha": digest(joined),
                 "body_sha": digest(body), "tail": body[-80:]}
     if hasattr(doc, "Worksheets"):

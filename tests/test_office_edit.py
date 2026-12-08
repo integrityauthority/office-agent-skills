@@ -41,6 +41,8 @@ def test_nothing_to_insert_says_what_to_give():
 
 def test_cells_read_as_hungarian_numbers():
     assert edit._cell(6788333139) == "6 788 333 139"
+    assert edit._cell(2021) == "2021" and edit._cell(9144).replace(" ", " ") == "9 144"
+    assert edit._cell(25276).replace(" ", " ") == "25 276"
     assert edit._cell(2.0) == "2" and edit._cell(None) == "" and edit._cell("a\tb") == "a b"
     assert edit._numeric("25 276") and edit._numeric("12,5%") and edit._numeric("100 Ft")
     assert not edit._numeric("682 db — az eljárások 2,7%-a") and not edit._numeric("")
@@ -120,3 +122,44 @@ def test_the_editing_helpers_are_in_the_namespace():
     office._seed(ns)
     assert all(name in ns for name in ("insert_content", "remove_content", "edit_table"))
     assert office.insert_content is edit.insert_content          # from office import ... works too
+
+
+class _Exploding:
+    """A Word range whose Revisions must never be read (it hung Outlook)."""
+    Text = "Tisztelt Címzett!\rÖsszefoglaltam."
+    Start = 0
+
+    @property
+    def Revisions(self):
+        raise AssertionError("Revisions read in a mail editor")
+
+
+def test_final_text_never_reads_a_mail_editors_revisions(monkeypatch):
+    monkeypatch.setattr(outlook.ai_mark, "_typelib", lambda o: "Word")
+    guarded = outlook._Guarded(_Exploding())
+    assert office.in_mail_editor(guarded)
+    assert office.final_text(guarded) == _Exploding.Text
+    assert office.final_text(_Exploding(), revisions=False) == _Exploding.Text
+    assert not office.in_mail_editor(_Exploding())
+
+
+def test_the_guard_refuses_revisions_and_track_changes_in_a_mail(monkeypatch):
+    monkeypatch.setattr(outlook.ai_mark, "_typelib", lambda o: "Word")
+    editor = outlook._Guarded(type("Doc", (), {"Revisions": 0, "TrackRevisions": False})())
+    with pytest.raises(office.OfficeError) as err:
+        editor.Revisions
+    assert "hangs Outlook" in str(err.value)
+    with pytest.raises(office.OfficeError):
+        editor.TrackRevisions = True
+
+
+def test_the_readback_of_a_mail_insert_reads_no_revisions():
+    class Story:
+        End = len(_Exploding.Text)
+
+    class Doc:
+        Content = Story()
+
+        def Range(self, a, b):
+            return _Exploding()
+    assert "Összefoglaltam" in edit._around(Doc(), 0, 5, mail=True)

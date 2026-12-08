@@ -76,10 +76,13 @@ BLOCKED_CALLS = {
 WORD_BLOCKED_CALLS = {
     "Save", "SaveAs", "SaveAs2", "SaveAs3", "Close", "Quit", "SendMail",
     "SendForReview", "SendFax", "MailEnvelope", "PrintOut", "Run",
-    "FollowHyperlink", "Merge", "InsertFile",
+    "FollowHyperlink", "Merge", "InsertFile", "Revisions",
 }
 # Why a call is refused, where the generic hint would not say what to do.
 _REFUSED_BECAUSE = {
+    "Revisions": ("refused: reading the mail editor's Revisions hangs Outlook",
+                  "a mail has no tracked changes: read its text with "
+                  "m.GetInspector.WordEditor.Content.Text or final_text(range)"),
     "InsertFile": ("refused: Range.InsertFile in a mail editor puts the file on the "
                    "draft as an attachment (or inserts nothing)",
                    "insert text, HTML or a table with insert_content(m, html=..., "
@@ -158,6 +161,10 @@ class _Guarded:
         return _wrap(getattr(target, name))
 
     def __setattr__(self, name, value):
+        if name == "TrackRevisions" and self._is_word():
+            raise OfficeError("refused: Track Changes in a mail editor",
+                              "a mail is reviewed before Send, not through revisions; "
+                              "edit it with insert_content / replace_all")
         if name in BLOCKED_SETS:
             raise OfficeError(f"refused: setting {name} changes the user's "
                               "mailbox immediately", _BLOCK_HINT)

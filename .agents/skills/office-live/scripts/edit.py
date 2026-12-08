@@ -198,6 +198,8 @@ def _cell(value) -> str:
     if isinstance(value, float) and value.is_integer():
         value = int(value)
     if isinstance(value, int) and not isinstance(value, bool):
+        if 1900 <= value <= 2100:                      # a year: 2021, not 2 021
+            return str(value)
         return f"{value:,}".replace(",", " ")         # 25 276, as Hungarian writes it
     return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
@@ -320,9 +322,11 @@ def _word_table(doc, at, rows, header=True, mark=False, mail=False):
     return table.Range.End
 
 
-def _around(doc, start, end, chars=260) -> str:
+def _around(doc, start, end, chars=260, mail=False) -> str:
     a, b = max(0, start - chars), min(doc.Content.End, end + chars)
-    text = final_text(doc.Range(a, b))          # as it reads once revisions are accepted
+    # As it reads once revisions are accepted; a mail editor's Revisions are
+    # never read (enumerating them hung Outlook).
+    text = final_text(doc.Range(a, b), revisions=not mail)
     text = text.replace("\r\x07", " |").replace("\x07", " |").replace("\r", "\n").replace("\v", "\n")
     return ("…" if a else "") + text.strip() + ("…" if b < doc.Content.End else "")
 
@@ -342,7 +346,7 @@ def _insert_word(t: Target, parts, after, before, where):
             pos = _word_table(doc, pos, value, mark=mark, mail=t.kind == "mail")
             counts["tables"] += 1
     return {"ok": True, "host": t.kind, "where": how, "inserted": counts,
-            "now": _around(doc, start, pos)}
+            "now": _around(doc, start, pos, mail=t.kind == "mail")}
 
 
 def _remove_word(t: Target, contains, what, every):
@@ -376,14 +380,15 @@ def _remove_word(t: Target, contains, what, every):
             span.Delete()
         removed += 1
         # With Track Changes the removed text stays, as a revision: go past it.
-        start = min(span.End if doc.TrackRevisions else begin, doc.Content.End)
+        tracked = t.kind != "mail" and doc.TrackRevisions       # a mail is never tracked
+        start = min(span.End if tracked else begin, doc.Content.End)
         if not every:
             break
     if not removed:
         raise OfficeError(f"nothing contains {contains!r}" + (f" in a {what}" if what != "paragraph" else ""),
                           "read the text first and give a phrase that is there")
     return {"ok": True, "host": t.kind, "removed": removed, "what": what, "texts": texts,
-            "now": _around(doc, max(0, start - 1), start)}
+            "now": _around(doc, max(0, start - 1), start, mail=t.kind == "mail")}
 
 
 def _word_tables(doc, which):
@@ -406,9 +411,9 @@ def _table_rows(get_text, nrows, ncols, limit=15):
     return rows
 
 
-def _word_cell_text(table, r, c):
+def _word_cell_text(table, r, c, mail=False):
     try:
-        return final_text(table.Cell(r, c).Range).replace("\r\x07", "").replace("\x07", "").strip()
+        return final_text(table.Cell(r, c).Range, revisions=not mail).replace("\r\x07", "").replace("\x07", "").strip()
     except Exception:
         return ""                                          # a merged cell
 
@@ -735,7 +740,8 @@ def edit_table(target=None, table=1, cells=None, add_rows=None, delete_rows=None
         raise OfficeError("an Excel table is cells", "ws.Range('B3').Value = ..., or insert_content(wb, table=...)")
     if t.kind in ("word", "mail"):
         tbl = _word_tables(t.doc, table)
-        text = lambda r, c: _word_cell_text(tbl, r, c)            # noqa: E731
+        mail = t.kind == "mail"
+        text = lambda r, c: _word_cell_text(tbl, r, c, mail)      # noqa: E731
 
         def put(r, c, v):
             tbl.Cell(r, c).Range.Text = _cell(v)

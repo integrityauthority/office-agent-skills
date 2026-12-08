@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.8.1"
+  version: "2.8.2"
   author: Integritás Hatóság
 ---
 
@@ -782,6 +782,7 @@ connection warm for the whole session, so the attach cost is paid once.
 | `no open document` | app running, nothing loaded | Ask which file to open. |
 | Call returns `True` but nothing changed | dynamic-dispatch misbind | Use `attach()` (early binding). Always read back. |
 | Command hangs | modal dialog open in Office | Ask the user to dismiss it. Do not retry blindly. |
+| Outlook freezes while a mail is edited | the mail editor's `Revisions` were read (Track Changes does not exist in a mail) | Never read `Revisions` or set `TrackRevisions` in a mail editor; the guard refuses both. Edit with `insert_content` / `replace_all`. |
 | `Office rejected the call` | app busy mid-operation | Wait, retry once, then tell the user. |
 | Stale COM errors after reopening Office | the kernel holds dead refs | `office_reset()`. |
 | `too many values to unpack (expected 2)` | `app, m = new_mail(...)` | Mail helpers return one object: `m = new_mail(...)`. Only `attach`/`new_doc`/`open_doc` return a pair. |
