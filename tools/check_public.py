@@ -195,6 +195,12 @@ def scan_files() -> list[str]:
     return found
 
 
+# Dependabot's messages quote the commit ids and the release notes of the
+# public action it bumps (ids, maintainers' addresses): for its commits only
+# the internal names are checked.
+DEPENDABOT = "49699333+dependabot[bot]@users.noreply.github.com"
+
+
 def scan_commits(rng: str) -> list[str]:
     out = subprocess.run(
         ["git", "log", "--format=%h%x00%an <%ae>%x00%cn <%ce>", rng],
@@ -209,7 +215,11 @@ def scan_commits(rng: str) -> list[str]:
         # A commit message is as public as the code.
         message = subprocess.run(["git", "log", "-1", "--format=%B", sha], cwd=ROOT, check=True,
                                  capture_output=True, text=True, encoding="utf-8").stdout
-        found += scan_text(f"commit {sha} message", message)
+        if author.endswith(f"<{DEPENDABOT}>"):
+            found += [f"commit {sha} message:{n}: internal name: {t}"
+                      for n, line in enumerate(message.splitlines(), 1) for t in denied_names(line)]
+        else:
+            found += scan_text(f"commit {sha} message", message)
     return found
 
 

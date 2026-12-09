@@ -59,6 +59,8 @@ commit history has the detail.
   the same skill earlier on the path, or one loaded before a plugin update in
   a running Hermes, was used instead (`m365_status` failed with an
   `AttributeError`).
+- **Plugins** load on Python 3.10 and 3.11 again: a tool's emoji named a
+  character those versions do not know.
 
 ### Project
 

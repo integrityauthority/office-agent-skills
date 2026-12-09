@@ -1,6 +1,6 @@
 manifest_version: 2
 name: github-connector
-version: 1.1.0
+version: 1.1.1
 description: >-
   Let the agent bulk-manage GitHub issues, project board cards and their GitHub
   Projects fields for one organisation: search issues or read the board with

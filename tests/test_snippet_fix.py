@@ -39,9 +39,15 @@ def test_a_real_pair_is_left_alone():
         assert autofix(code, ns) == (code, [])
 
 
+def same(code: str, expected: str) -> bool:
+    """The same Python: before 3.11 ast.unparse writes `(a, b) = ...`."""
+    import ast
+    return ast.dump(ast.parse(code)) == ast.dump(ast.parse(expected))
+
+
 def test_guessed_helper_becomes_new_doc():
     code, notes = autofix("app, wb = new_excel(visible=True)", namespace())
-    assert code == "app, wb = new_doc('excel', visible=True)"
+    assert same(code, "app, wb = new_doc('excel', visible=True)")
     assert "new_doc('excel'" in notes[0]
 
 
@@ -68,7 +74,7 @@ def test_count_called_like_a_method_becomes_the_property():
 
 def test_import_of_a_preloaded_helper_from_a_missing_module_is_dropped():
     code, notes = autofix("from office_tools import new_doc, attach\napp, doc = new_doc('word')", namespace())
-    assert code == "app, doc = new_doc('word')" and notes
+    assert same(code, "app, doc = new_doc('word')") and notes
     keep = "from json import dumps\nx = 1"
     assert autofix(keep, namespace()) == (keep, [])
 

@@ -209,7 +209,7 @@ def register(ctx):
             "Call this before the first search, so a "
             "missing consent is reported rather than looking like an empty result."
         ),
-        emoji="\N{IDENTIFICATION CARD}",
+        emoji="🪪",
     )
 
     ctx.register_tool(
@@ -218,7 +218,7 @@ def register(ctx):
             "Sign in to Microsoft 365. Opens a browser window and needs the user "
             "present, so only call it when m365_status says they are not signed in."
         ),
-        emoji="\N{KEY}",
+        emoji="🔑",
     )
 
     ctx.register_tool(
@@ -229,7 +229,7 @@ def register(ctx):
             "documents, Teams chats and calendar. Returns only what "
             "that user can already see. Read-only."
         ),
-        emoji="\N{LEFT-POINTING MAGNIFYING GLASS}",
+        emoji="🔍",
     )
 
     ctx.register_tool(
@@ -242,7 +242,7 @@ def register(ctx):
             "Do not open the file in the browser and do not call /preview. "
             "Read-only: non-GET calls are refused."
         ),
-        emoji="\N{GLOBE WITH MERIDIANS}",
+        emoji="🌐",
     )
 
     skill = _SKILL_DIR / "SKILL.md"

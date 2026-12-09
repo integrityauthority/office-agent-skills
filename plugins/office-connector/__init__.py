@@ -162,7 +162,7 @@ def register(ctx):
             "classic Outlook: running, accounts, unread and draft counts. Call "
             "this first, and again whenever it is unclear what is active."
         ),
-        emoji="\N{MEMO}",
+        emoji="📝",
     )
 
     ctx.register_tool(
@@ -198,7 +198,7 @@ def register(ctx):
             "user's review automatically; the reply says what under 'marked'. "
             "Never remove that mark."
         ),
-        emoji="\N{PENCIL}",
+        emoji="✏",
     )
 
     ctx.register_tool(
@@ -208,7 +208,7 @@ def register(ctx):
             "Office was closed and reopened and calls start failing with stale "
             "object errors."
         ),
-        emoji="\N{ANTICLOCKWISE OPEN CIRCLE ARROW}",
+        emoji="↺",
     )
 
     # The skill document as reference material. Hermes keeps a plugin-registered

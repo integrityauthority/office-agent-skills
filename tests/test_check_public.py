@@ -81,3 +81,16 @@ def test_action_pinned_to_a_commit_is_not_a_key():
     pin = "      - uses: actions/checkout@" + "ab" * 20 + "  # v5"
     assert check_public.scan_text("ci.yml", pin) == []
     assert check_public.scan_text("x", "token = " + "ab" * 20) != []
+
+
+def test_dependabot_messages_are_checked_for_internal_names_only(monkeypatch):
+    class Done:
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    message = "Bumps actions/checkout from " + "ab" * 20 + ".\nsupport@github.com\nsee probe-host\n"
+    log = "c0ffee0\0dependabot[bot] <" + check_public.DEPENDABOT + ">\0GitHub <noreply@github.com>\n"
+    monkeypatch.setattr(check_public.subprocess, "run",
+                        lambda args, **kw: Done(log if "--format=%h%x00%an <%ae>%x00%cn <%ce>" in args else message))
+    monkeypatch.setattr(check_public, "DENIED_DIGESTS", {check_public._digest("probe-host")})
+    assert check_public.scan_commits("a..b") == ["commit c0ffee0 message:3: internal name: probe-host"]

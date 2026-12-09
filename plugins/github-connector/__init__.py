@@ -279,7 +279,7 @@ def register(ctx):
                      "Without a number: every project with its description, item and archived counts and last "
                      "update. With a number: its writable fields (each with its name, so Planned and Actual "
                      "never mix), single-select options and iterations, the current one marked."),
-        emoji="\N{CARD INDEX DIVIDERS}",
+        emoji="🗂",
     )
     ctx.register_tool(
         "github_tickets_list", "github", LIST_SCHEMA, _list,
@@ -287,7 +287,7 @@ def register(ctx):
                      "Returns title, state, assignees, labels and project field values by name. scope=project "
                      "reads the board itself (cards, pull requests, drafts, archived on request) with its own "
                      "filter, e.g. 'status:Done no:Actual'; 'my tickets' means assignee:@me. Read-only."),
-        emoji="\N{LEFT-POINTING MAGNIFYING GLASS}",
+        emoji="🔍",
     )
     ctx.register_tool(
         "github_tickets_summary", "github", SUMMARY_SCHEMA, _summary,
@@ -295,7 +295,7 @@ def register(ctx):
                      "Groups the board's cards (or an issue search) by fields such as Status, assignee, "
                      "Iteration, type or state, and adds up number fields such as Actual and Planned, with "
                      "how many lack a value. Use it for 'how many', 'how much' and 'what is missing'. Read-only."),
-        emoji="\N{BAR CHART}",
+        emoji="📊",
     )
     ctx.register_tool(
         "github_tickets_plan", "github", PLAN_SCHEMA, _plan,
@@ -303,14 +303,14 @@ def register(ctx):
                      "Applies the same field values, state, assignee and label changes to every ticket or card "
                      "the search (and where) finds, skipping what already holds. Show the plan to the user; "
                      "apply it with github_tickets_apply only after they approve."),
-        emoji="\N{MEMO}",
+        emoji="📝",
     )
     ctx.register_tool(
         "github_tickets_plan_new", "github", NEW_SCHEMA, _plan_new,
         description=("Plan new GitHub issues; creates nothing. "
                      "Each one is added to the project board with its fields. Show the plan to the user; create "
                      "them with github_tickets_apply only after they approve."),
-        emoji="\N{HEAVY PLUS SIGN}",
+        emoji="➕",
     )
     ctx.register_tool(
         "github_tickets_export", "github", EXPORT_SCHEMA, _export,
@@ -318,14 +318,14 @@ def register(ctx):
                      "The user edits it (e.g. fills in missing Actual hours: scope=project, query "
                      "'status:Done no:Actual'), adds new issues on its second sheet, and "
                      "github_tickets_plan_sheet reads it back."),
-        emoji="\N{OPEN FILE FOLDER}",
+        emoji="📂",
     )
     ctx.register_tool(
         "github_tickets_plan_sheet", "github", SHEET_SCHEMA, _plan_sheet,
         description=("Plan the edits made in an exported workbook. "
                      "Only cells the user changed count; cells changed on GitHub since the export are reported "
                      "as conflicts. Writes nothing; apply with github_tickets_apply after approval."),
-        emoji="\N{CLIPBOARD}",
+        emoji="📋",
     )
     ctx.register_tool(
         "github_project_plan_delete", "github", DELETE_SCHEMA, _plan_delete,
@@ -333,14 +333,14 @@ def register(ctx):
                      "Looks the project up by number and shows its title and item counts; deletes nothing. "
                      "Deletion cannot be undone: apply with github_tickets_apply and confirm_delete=true only "
                      "after the user explicitly asked to delete that very project by name."),
-        emoji="\N{WASTEBASKET}",
+        emoji="🗑",
     )
     ctx.register_tool(
         "github_tickets_apply", "github", APPLY_SCHEMA, _apply,
         description=("Carry out a plan the user approved. "
                      "Runs exactly the changes, new issues or project deletion of that plan_id, once. Never call "
                      "it before the user said yes to that plan."),
-        emoji="\N{WHITE HEAVY CHECK MARK}",
+        emoji="✅",
     )
 
     skill = _SKILL_DIR / "SKILL.md"

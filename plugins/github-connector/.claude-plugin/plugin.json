@@ -1,6 +1,6 @@
 {
   "name": "github-connector",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Let the agent bulk-manage GitHub issues, project board cards and their GitHub Projects fields for one organisation: search issues or read the board with its own filter (pull requests, drafts and archived cards too), count and sum by any field, change Status, Iteration, Actual and any other project field, state, assignees and labels across everything a search finds, create issues straight into a project, round-trip them through an Excel workbook, or delete a whole project. Every write is a plan first, applied only by plan id after the user approves it.",
   "author": {
     "name": "Integritás Hatóság (Integrity Authority, Hungary)",
