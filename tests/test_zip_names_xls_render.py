@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Zip member names written in a DOS code page, Excel 97-2003 .xls reading,
 and rendering one region of a page or a picture. Every file is generated here."""
 import datetime
@@ -11,6 +13,13 @@ import pytest
 import archive
 import files
 from pdfbuilder import build_pdf
+
+
+@pytest.fixture(autouse=True)
+def output_folder(tmp_path, monkeypatch):
+    """Files are written only inside FILE_READER_OUTPUT_DIR; here, the test's own folder."""
+    monkeypatch.setenv("FILE_READER_OUTPUT_DIR", str(tmp_path))
+    return tmp_path
 
 
 def ok(result):

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Zip archives, labelled values, document details and folder tables:
 archive.py, docmeta.py and the files.py functions built on them. Every file
 is generated here."""
@@ -17,6 +19,13 @@ from pdfbuilder import build_pdf
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
 W = f'xmlns:w="{W_NS}" xmlns:w14="{W14_NS}"'
+
+
+@pytest.fixture(autouse=True)
+def output_folder(tmp_path, monkeypatch):
+    """Files are written only inside FILE_READER_OUTPUT_DIR; here, the test's own folder."""
+    monkeypatch.setenv("FILE_READER_OUTPUT_DIR", str(tmp_path))
+    return tmp_path
 
 
 def ok(result):

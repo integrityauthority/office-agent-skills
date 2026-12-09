@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Windows desktop control in one call: find a window, bring it forward, lay
 windows out, and move the real mouse to click, scroll and press keys.
 
@@ -153,6 +155,49 @@ def parse_keys(text: str) -> list[int]:
 
 def inside(point: tuple[int, int], rect: tuple[int, int, int, int]) -> bool:
     return rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3]
+
+
+# ── The Send guard ───────────────────────────────────────────────────────────
+# winctl never sends mail. In a window of a desktop mail client it refuses to
+# press a control named Send (by name, by automation id, or under a clicked
+# point) and the usual send shortcuts. This is a guard rail against an
+# accident -- a click on the wrong button, a misread name -- not a security
+# boundary: anything able to run winctl can also move the mouse itself. Web
+# mail in a browser is not covered.
+MAIL_APPS = frozenset({"outlook.exe", "olk.exe", "thunderbird.exe", "hxoutlook.exe", "hxmail.exe"})
+# Send in the languages Outlook and Thunderbird ship in most often; compared
+# case- and accent-insensitively (uia.fold).
+SEND_NAMES = frozenset(uia.fold(n) for n in (
+    "Send", "Send now", "Send message", "Send email", "Send mail",
+    "Küldés", "Küldés most", "Senden", "Jetzt senden", "Envoyer", "Envoyer maintenant", "Enviar",
+    "Enviar agora", "Enviar ahora", "Invia", "Invia ora", "Verzenden", "Nu verzenden", "Wyślij",
+    "Odeslat", "Odoslať", "Trimite", "Pošalji", "Pošlji", "Skicka", "Send nu", "Lähetä", "Saada",
+    "Sūtīt", "Siųsti", "Изпрати", "Отправить", "Надіслати", "Αποστολή", "Gönder", "送信", "发送", "傳送", "보내기",
+))
+_SEND_ID = re.compile(r"(?<![a-z])send(?![a-z])|sendbutton|send_?(now|message|mail|email)", re.I)
+# Outlook: Alt+S and Ctrl+Enter send; Thunderbird: Ctrl+Enter.
+SEND_SHORTCUTS = ({VK["alt"], ord("S")}, {VK["ctrl"], VK["enter"]})
+SEND_REFUSAL = ("refused: this is the Send button of a mail client; desktop-live never sends mail. "
+                "Ask the user to check the message and press Send themselves.")
+GUARD_NOTE = "a guard rail against accidental sending, not a security boundary"
+
+
+def is_mail_app(exe: str) -> bool:
+    return (exe or "").lower() in MAIL_APPS
+
+
+def is_send_control(name: str, automation_id: str = "") -> bool:
+    """True for a control named Send (any listed language), also with a
+    shortcut after it ("Send (Ctrl+Enter)", "&Send"), or whose automation id
+    says send."""
+    text = uia.fold((name or "").replace("&", ""))
+    text = re.sub(r"\s*[\(\[].*?[\)\]]\s*$", "", text)               # "send (ctrl+enter)"
+    text = re.sub(r"\s+(ctrl|alt|strg)\s*\+\s*\w+$", "", text).strip(" .…:")
+    return text in SEND_NAMES or bool(_SEND_ID.search(automation_id or ""))
+
+
+def is_send_shortcut(keys: list[int]) -> bool:
+    return set(keys) in SEND_SHORTCUTS
 
 
 _ICON_GLYPHS = re.compile("[\ue000-\uf8ff\u200b\u200e\u200f]")
@@ -514,7 +559,7 @@ def controls(hwnd: int, name: str | None = None, role: str | None = None) -> lis
     finally:
         auto.release(cond)
     if name and not elements:
-        # UI Automation ignores case but not accents: "Tovabb" for "Tovább".
+        # UI Automation ignores case but not accents: "Resume" for "Résumé".
         cond = auto.true()
         try:
             elements = win.find_all(cond)
@@ -792,6 +837,35 @@ def page_document(hwnd: int):
     return max(docs, key=lambda h: h["bounds"][2] * h["bounds"][3])
 
 
+def _automation_id(el) -> str:
+    try:
+        return el.automation_id if el is not None else ""
+    except OSError:
+        return ""
+
+
+def send_guard(hwnd: int, name: str = "", automation_id: str = "", point=None) -> dict | None:
+    """The refusal to give when the control (named, or under point) is the
+    Send button of a desktop mail client's window; None otherwise. Best effort:
+    a control that cannot be identified is not refused."""
+    try:
+        app = _exe(_pid(hwnd))
+    except OSError:
+        return None
+    if not is_mail_app(app):
+        return None
+    if point is not None:
+        try:
+            el = automation().element_at(*point)
+            name, automation_id = (el.name, _automation_id(el)) if el is not None else ("", "")
+        except (OSError, LookupError):
+            return None
+    if not is_send_control(name, automation_id):
+        return None
+    return {"ok": False, "window_id": hwnd, "title": _text(hwnd), "app": app, "error": SEND_REFUSAL,
+            "target": name, "guard": GUARD_NOTE}
+
+
 def cmd_click(a) -> dict:
     extra, el = {}, None
     if a.name:
@@ -799,6 +873,9 @@ def cmd_click(a) -> dict:
         point, extra, el = _target(a, hwnd)
         if point is None:
             return {"ok": False, "window_id": hwnd, "title": _text(hwnd), **extra}
+        refused = send_guard(hwnd, extra["target"]["name"], _automation_id(el))
+        if refused:
+            return refused
         if not (a.real or a.right or a.double):
             title, before_fg = _text(hwnd), int(user32.GetForegroundWindow() or 0)
             how = background_act(hwnd, el, point, a.glide)
@@ -811,9 +888,13 @@ def cmd_click(a) -> dict:
                     out.update(_wait_change(hwnd, title, before_fg, a.wait_change))
                 return out
             extra["via"] = "the real mouse (the control takes no background click)"
-    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
-    if not a.name:
+    else:
+        # A click by position: check what is under it before anything moves.
         point = bounds_center(a.bounds) if a.bounds else parse_point(a.at)
+        refused = send_guard(resolve(a.window, a.app), point=point)
+        if refused:
+            return refused
+    hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
     rect = _rect(hwnd)
     if not inside(point, rect):
         return {"ok": False, **info, "error": f"{list(point)} is outside the window {list(rect)}: the window "
@@ -927,6 +1008,16 @@ def cmd_scroll(a) -> dict:
 
 def cmd_key(a) -> dict:
     keys = parse_keys(a.keys)
+    if is_send_shortcut(keys):
+        target = resolve(a.window, a.app)
+        try:
+            app = _exe(_pid(target))
+        except OSError:
+            app = ""
+        if is_mail_app(app):
+            return {"ok": False, "window_id": target, "title": _text(target), "app": app,
+                    "error": f"refused: {a.keys} sends the message in a mail client; desktop-live never sends "
+                             "mail. Ask the user to press Send themselves.", "guard": GUARD_NOTE}
     hwnd, info = _ready(a.window, a.app, yield_to_user=not a.no_yield)
     if not info["front"]:
         return {"ok": False, **info, "error": "the window would not come forward; no key was sent"}

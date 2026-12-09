@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Build Outlook .msg files for the tests, without Outlook.
 
 A .msg is an OLE compound file ([MS-CFB]) holding MAPI properties

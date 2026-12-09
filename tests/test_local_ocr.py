@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Windows OCR as the first OCR step, and the way up from it: ocr='server'
 when the local text is not good enough, ocr='cloud' only after a yes."""
 import sys

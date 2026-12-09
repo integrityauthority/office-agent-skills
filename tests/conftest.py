@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Shared test setup: import paths, a clean OCR environment, and a fake OCR
 server so the OCR order can be tested over real HTTP without a real model."""
 from __future__ import annotations

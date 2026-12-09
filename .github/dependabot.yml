@@ -1,0 +1,13 @@
+# Keeps the pinned GitHub Actions and the test dependencies current. Each
+# update arrives as a pull request and goes through CI and review like any
+# other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: monthly

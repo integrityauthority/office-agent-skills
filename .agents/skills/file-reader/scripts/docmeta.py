@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """What a document says about itself, beyond its running text.
 
 Word (.docx): comments with the text they anchor to, tracked changes

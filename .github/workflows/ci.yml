@@ -1,6 +1,8 @@
-# Two jobs. "skills" is the check a maintainer runs before publishing: can
-# every skill be published, do the plugin copies match, and is nothing
-# internal about to become public. "tests" runs the test suite.
+# Three jobs. "skills" is the check a maintainer runs before publishing: can
+# every skill be published, do the plugin copies match, did every changed
+# package get a new version, is the code clean, and is nothing internal about
+# to become public. "tests" runs the suite on Linux across the supported
+# Python versions; "windows" runs it where Office automation lives.
 name: ci
 
 on:
@@ -8,11 +10,16 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token: nothing here writes to the repository.
+permissions:
+  contents: read
+
 jobs:
   skills:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # Actions are pinned to a commit, not a tag that can be moved.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           # The whole history, so a pull request's own commits can be checked.
           fetch-depth: 0
@@ -20,7 +27,8 @@ jobs:
           # it: that commit's message ("Merge <sha> into <sha>") would be read
           # as two keys by the public-safety check below.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-python@v6
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
         with:
           python-version: "3.12"
       - run: python tools/check_skills.py
@@ -28,15 +36,48 @@ jobs:
       # install` takes one directory and nothing outside it. The copy is a
       # derived artefact; this fails the build if it stops matching.
       - run: python tools/sync_plugins.py --check
-      # This repository is public. Internal hostnames, model deployments, keys
-      # and work e-mail addresses must not reach it, in files or in commit
-      # metadata; once fetched they cannot be taken back.
-      - name: public-safety check
+      # An installer updates only when the version moves.
+      - name: versions
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python tools/check_versions.py --base "origin/$BASE_REF"
+      # CONTRIBUTING.md: every commit in a pull request is signed off (DCO).
+      - name: sign-off
+        if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
+          missing=0
+          for sha in $(git rev-list --no-merges "origin/$BASE_REF..HEAD"); do
+            if ! git log -1 --format=%B "$sha" | grep -q '^Signed-off-by: '; then
+              echo "commit $sha has no Signed-off-by line (git commit -s)"; missing=1
+            fi
+          done
+          exit $missing
+      - name: lint
+        run: |
+          pip install "ruff==0.17.6"
+          ruff check .
+      # This repository is public. Internal hostnames, model deployments, keys
+      # and work e-mail addresses must not reach it, in files or in commit
+      # metadata; once fetched they cannot be taken back. The list of internal
+      # names is a repository secret, never a file here; a pull request from a
+      # fork does not get it, and the push to main that merges it is checked
+      # with it.
+      - name: public-safety check
+        env:
+          CHECK_PUBLIC_DENIED: ${{ secrets.CHECK_PUBLIC_DENIED }}
+          CHECK_PUBLIC_REQUIRE_DENIED: ${{ github.event_name == 'push' && '1' || '0' }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
           if [ -n "$BASE_REF" ]; then
             python tools/check_public.py --commits "origin/$BASE_REF..HEAD"
+          # (A new branch's "before" is all zeros: ${BEFORE//0/} is then empty.)
+          elif [ -n "${BEFORE//0/}" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # A push straight to main: the commits it brought.
+            python tools/check_public.py --commits "$BEFORE..HEAD"
           else
             python tools/check_public.py
           fi
@@ -45,13 +86,33 @@ jobs:
     # Every test builds its own PDFs, .msg and .eml files and runs a fake OCR
     # server, so nothing here touches a real document, mailbox or model.
     # Linux on purpose: file-reader and the shared PDF module must not depend
-    # on Windows. (office-live needs Windows and Office; it is checked
-    # statically in tests/test_plugins.py.)
+    # on Windows.
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -r tests/requirements.txt
+      - run: python -m pytest -q
+
+  windows:
+    # The Windows-only parts (desktop-live's UI Automation, Windows OCR, the
+    # COM layer's import paths). There is no Office on the runner: the tests
+    # that need a running Word or Outlook use stand-ins or are skipped.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
         with:
           python-version: "3.12"
-      - run: pip install -r tests/requirements.txt
+      - run: pip install -r tests/requirements.txt pywin32
       - run: python -m pytest -q

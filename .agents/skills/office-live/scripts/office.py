@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Drive the live Microsoft Office applications on Windows over COM.
 
 Every command prints exactly one JSON object and exits 0 on success, 1 on
@@ -201,7 +203,7 @@ def _win32():
     try:
         import win32com.client  # noqa
         return win32com.client
-    except ImportError as first:
+    except ImportError:
         # Repair the sys.path the .pth should have set up, then retry once.
         missing = [p for p in _pywin32_paths() if p not in sys.path]
         if missing:
@@ -261,7 +263,7 @@ def _early_bind(w, obj):
         bound = w.gencache.EnsureDispatch(obj)
         EARLY_BINDING = True
         return bound
-    except Exception as first:
+    except Exception:
         if not _CACHE_PURGED:
             _CACHE_PURGED = True
             try:
@@ -400,6 +402,38 @@ def _set_window_visible(doc, visible):
         pass
 
 
+# msoAutomationSecurityForceDisable. A file opened from code is opened with its
+# macros (and Auto_Open / Document_Open) disabled; Office's default for
+# programmatic opens is to ENABLE them, without the warning bar a user gets.
+_MSO_FORCE_DISABLE = 3
+
+
+class macros_disabled:
+    """`with macros_disabled(app): app.Documents.Open(...)` - the application's
+    AutomationSecurity is ForceDisable inside the block and restored after,
+    also when the open fails. An application without the property (or one
+    that refuses it) is left as it is."""
+
+    def __init__(self, app):
+        self.app, self.previous = app, None
+
+    def __enter__(self):
+        try:
+            self.previous = self.app.AutomationSecurity
+            self.app.AutomationSecurity = _MSO_FORCE_DISABLE
+        except Exception:
+            self.previous = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.previous is not None:
+            try:
+                self.app.AutomationSecurity = self.previous
+            except Exception:
+                pass
+        return False
+
+
 def open_doc(host, path, visible=True, launch=False):
     """Open a file and remember we opened it, so close_doc may close it later.
 
@@ -408,9 +442,12 @@ def open_doc(host, path, visible=True, launch=False):
     itself is never hidden. For merely reading a closed .xlsx, openpyxl is the
     better tool — no window at all, and about seventy times faster.
 
+    Macros in the file do not run: it is opened with AutomationSecurity set
+    to ForceDisable, and the previous setting is restored afterwards.
+
     Use this instead of the raw Documents.Open(...): the raw call works, but
-    the document is then indistinguishable from one the user had open, and
-    close_doc will rightly refuse it.
+    it opens with macros enabled, the document is then indistinguishable from
+    one the user had open, and close_doc will rightly refuse it.
     """
     path = os.path.abspath(path)
     if not os.path.isfile(path):
@@ -418,14 +455,15 @@ def open_doc(host, path, visible=True, launch=False):
                           "give an absolute path to an existing file")
     app = get_app(host, launch=launch)
     coll = collection(app, host)
-    if host == "word":
-        doc = coll.Open(FileName=path, Visible=visible)
-    elif host == "ppt":
-        doc = coll.Open(FileName=path, WithWindow=visible)
-    else:
-        doc = coll.Open(Filename=path)
-        if not visible:
-            _set_window_visible(doc, False)
+    with macros_disabled(app):
+        if host == "word":
+            doc = coll.Open(FileName=path, Visible=visible)
+        elif host == "ppt":
+            doc = coll.Open(FileName=path, WithWindow=visible)
+        else:
+            doc = coll.Open(Filename=path)
+    if host == "excel" and not visible:
+        _set_window_visible(doc, False)
     if visible:
         _show_app(app)
     _OWNED.add(_doc_key(doc))
@@ -1433,6 +1471,11 @@ def cmd_excel_write(a):
             not all(isinstance(r, list) for r in values):
         fail("--values must be a 2D JSON array",
              'One cell is [["x"]], one row is [["a","b"]].')
+    # Excel turns a text starting with "=" into a formula on --values too.
+    risky = [v for row in values for v in row if network_formula(v)]
+    if risky:
+        fail(f"refused: {risky[0][:60]!r} is a formula that reaches the network "
+             "or another program", "write it as text, or ask the user to enter it")
 
     previous = rng.Value
     if not isinstance(previous, tuple):
@@ -1494,6 +1537,13 @@ def backup(doc):
     office_exec. It used to exist only as the CLI command, which sent agents
     out to the terminal for the backup and they then stayed there for the edit
     too.
+
+    The copy is of the file as last saved. The document is NOT saved first:
+    that would overwrite the user's file with whatever is in the window, which
+    is the very thing a backup is meant to protect. Unsaved changes stay in the
+    open document, and the answer says when there are any. The backup gets a
+    name of its own, created exclusively, so a second backup in the same
+    second never replaces the first.
     """
     path = doc.FullName
     # Order matters: a SharePoint URL is neither absolute nor local, so it has
@@ -1503,18 +1553,35 @@ def backup(doc):
             "the document lives on SharePoint/OneDrive, not a local path",
             f"FullName is {path!r}. A file copy is not possible; rely on "
             "version history there, or ask the user to save a local copy.")
-    if not path or not os.path.splitext(path)[1] or not os.path.isabs(path):
+    if not path or not os.path.splitext(path)[1] or not os.path.isabs(path)             or not os.path.isfile(path):
         raise OfficeError(
             "this document has never been saved to disk",
-            "Ask the user to save it once first. Do not edit an "
-            "unbacked-up document.")
-    if not doc.Saved:
-        doc.Save()
+            "There is no file to copy. Make the edit and say it is still "
+            "unsaved.")
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     root, ext = os.path.splitext(path)
-    dest = f"{root}.bak-{stamp}{ext}"
-    shutil.copy2(path, dest)
-    return {"document": doc.Name, "source": path, "backup": dest}
+    for n in range(1, 1000):
+        dest = f"{root}.bak-{stamp}{'' if n == 1 else f'-{n}'}{ext}"
+        try:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as target, open(path, "rb") as source:
+            shutil.copyfileobj(source, target)
+        shutil.copystat(path, dest)
+        break
+    else:
+        raise OfficeError("no free backup name", f"too many backups of {path} in one second")
+    result = {"document": doc.Name, "source": path, "backup": dest}
+    try:
+        unsaved = not doc.Saved
+    except Exception:
+        unsaved = False
+    if unsaved:
+        result["unsaved_changes_not_in_backup"] = True
+        result["note"] = ("the backup is the file as last saved; the document has "
+                          "unsaved changes, which stay in the open window")
+    return result
 
 
 def cmd_backup(a):
@@ -1590,44 +1657,298 @@ RUNTIME_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~"
 INFO_PATH = os.path.join(RUNTIME_DIR, "daemon.json")
 IDLE_EXIT_SECONDS = 45 * 60
 
-# Calls that destroy the human review trail or the user's work. Enforced in the
-# daemon so every client inherits them, not just well-behaved ones.
-FORBIDDEN = [
-    (r"\bAcceptAll(Revisions)?\b", "accepting revisions erases the review trail"),
-    (r"\bRejectAll(Revisions)?\b", "rejecting revisions erases the review trail"),
-    (r"\.Accept\(\)", "accepting a revision is the human reviewer's call"),
-    (r"\.Reject\(\)", "rejecting a revision is the human reviewer's call"),
-    (r"\bSaveAs2?\b",
-     "raw SaveAs can silently overwrite another file - use save_as(doc, path), "
-     "which allows it for documents this session opened or created"),
-    (r"\.Close\(",
-     "raw Close would also close the user's documents - use close_doc(doc), "
-     "which allows it for documents this session opened or created"),
-    (r"\bQuit\(", "quitting the application is the user's call"),
-    (r"\.Send\s*\(|\bSendMail\s*\(|\bSendForReview\s*\(",
-     "sending is the user's call - compose the item, call .Display(), and "
-     "let them review it and press Send"),
-    (r"(GetActiveObject|DispatchEx|EnsureDispatch|Dispatch)\s*\(\s*['\"]Outlook",
-     "reach Outlook through attach('outlook') or the outlook helpers - a raw "
-     "Outlook object skips the send/save guard"),
-    (r"get_app\s*\(\s*['\"]outlook|\b_raw_(app|ns|folder)\s*\(",
-     "use attach('outlook') and the outlook helpers - the raw objects skip "
-     "the send/save guard"),
-    (r"TrackRevisions\s*=\s*(False|0)", "never turn revision tracking off"),
-    (r"DisplayAlerts\s*=", "suppressing Office alerts hides destructive prompts"),
-]
+# ----------------------------------------------------------------- guard ---
+#
+# refuse() reads a snippet before it runs and turns away the calls that destroy
+# the human review trail, send something, or reach the user's files and
+# mailbox past the helpers. It is a GUARD RAIL AGAINST ACCIDENTAL MISTAKES, NOT
+# A SECURITY BOUNDARY: the snippet is ordinary Python with the full COM object
+# model in reach, and code written to get around a static check will get
+# around it. What it does do is make the natural thing to type also the safe
+# thing, and refuse the obvious spellings of a bypass (getattr with a built
+# name, a space before the parenthesis, a lowercase ProgID, the wrappers'
+# private attributes).
+#
+# The check reads the syntax tree, not the text, so a mail body that mentions
+# "SaveAs" is not refused and `m.Send ()` is. COM names are matched without
+# regard to case, as COM itself does under dynamic dispatch.
+
+_GUARD_HINT = ("the reason names the safe route; review decisions, sending and "
+               "file lifecycle stay with the user. This check is a guard rail "
+               "against mistakes, not a security boundary: do not look for a "
+               "way around it.")
+
+_WHY_ACCEPT = "accepting revisions erases the review trail - that is the human reviewer's call"
+_WHY_REJECT = "rejecting revisions erases the review trail - that is the human reviewer's call"
+_WHY_SAVEAS = ("raw SaveAs can silently overwrite another file - use save_as(doc, path), "
+               "which allows it for documents this session opened or created")
+_WHY_CLOSE = ("raw Close would also close the user's documents - use close_doc(doc), "
+              "which allows it for documents this session opened or created "
+              "(for a Python file, use `with open(...)`)")
+_WHY_QUIT = "quitting the application is the user's call"
+_WHY_SEND = ("sending is the user's call - compose the item, call .Display(), and "
+             "let them review it and press Send")
+_WHY_RAW = ("reach Outlook through attach('outlook') or the outlook helpers - a raw "
+            "Outlook object skips the send/save guard")
+_WHY_PRIVATE = ("private attributes (a leading underscore) reach past the helpers and "
+                "their guard - use the public helpers and COM properties")
+_WHY_DYNAMIC = ("an attribute name built at run time cannot be checked - write it "
+                "literally (m.Subject), or loop over a literal list: "
+                "for name in ('Subject', 'To'): getattr(m, name)")
+_WHY_EVAL = "code built at run time cannot be checked - write the code itself"
+_WHY_TRACK = "never turn revision tracking off (only `doc.TrackRevisions = True` is allowed)"
+_WHY_ALERTS = "suppressing Office alerts hides destructive prompts"
+_WHY_FORMULA = ("a formula that reaches the network or another program (WEBSERVICE, "
+                "IMAGE, RTD, CALL, REGISTER.ID, a DDE link like =cmd|...) is not "
+                "written from here - HYPERLINK is fine; ask the user to enter it "
+                "themselves if they really want it")
+
+# COM member names (lowercase) refused wherever they are touched, called or not:
+# `f = m.Send; f()` is the same call as `m.Send()`.
+_REFUSED_MEMBERS = {
+    "acceptall": _WHY_ACCEPT, "acceptallrevisions": _WHY_ACCEPT,
+    "acceptallrevisionsshown": _WHY_ACCEPT,
+    "rejectall": _WHY_REJECT, "rejectallrevisions": _WHY_REJECT,
+    "rejectallrevisionsshown": _WHY_REJECT,
+    "saveas": _WHY_SAVEAS, "saveas2": _WHY_SAVEAS, "saveas3": _WHY_SAVEAS,
+    "close": _WHY_CLOSE, "quit": _WHY_QUIT,
+    "send": _WHY_SEND, "sendmail": _WHY_SEND, "sendforreview": _WHY_SEND,
+    "sendfax": _WHY_SEND,
+}
+# Refused only when called: `.Accept()` / `.Reject()` on a revision.
+_REFUSED_CALLS = {"accept": _WHY_ACCEPT, "reject": _WHY_REJECT}
+# Dunder names harmless to read; every other leading-underscore attribute is
+# refused (pywin32's _oleobj_ / _ApplyTypes_, the guard's _o, _unwrap, ...).
+_HARMLESS_DUNDERS = {"__name__", "__qualname__", "__doc__", "__module__", "__class__",
+                     "__len__", "__iter__", "__next__", "__enter__", "__exit__"}
+# Calls that run text as code, or fetch an attribute by a name the check
+# cannot see.
+_REFUSED_BUILTINS = {"eval": _WHY_EVAL, "exec": _WHY_EVAL, "compile": _WHY_EVAL,
+                     "__import__": _WHY_EVAL, "attrgetter": _WHY_DYNAMIC,
+                     "methodcaller": _WHY_DYNAMIC}
+
+# Outlook's ProgID and CLSID, in any case: a raw Outlook object skips _Guarded.
+_OUTLOOK_ID = None
+# Formula functions that reach the network or another program. FILTERXML on
+# its own only parses text; with WEBSERVICE inside it is caught by WEBSERVICE.
+_NETWORK_FORMULA = None
+
+
+def _guard_patterns():
+    global _OUTLOOK_ID, _NETWORK_FORMULA
+    import re
+    if _OUTLOOK_ID is None:
+        _OUTLOOK_ID = re.compile(
+            r"outlook\.application|0006f03a-0000-0000-c000-000000000046", re.I)
+        _NETWORK_FORMULA = re.compile(
+            r"\b(webservice|image|rtd|call|register\.id|sql\.request)\("
+            r"|^[=+\-@]'?[A-Za-z0-9_.]+'?\|", re.I)
+    return _OUTLOOK_ID, _NETWORK_FORMULA
+
+
+def network_formula(value):
+    """True when `value` is an Excel formula that would reach the network or
+    another program: WEBSERVICE (also inside FILTERXML), IMAGE, RTD, CALL,
+    REGISTER.ID, SQL.REQUEST, or a DDE link (=cmd|' /c ...'!A0). HYPERLINK
+    only makes a link the user clicks, and is allowed."""
+    if not isinstance(value, str):
+        return False
+    text = value.lstrip()
+    if text[:1] not in ("=", "+", "-", "@"):
+        return False
+    return bool(_guard_patterns()[1].search(text))
+
+
+def _fold_str(node):
+    """The string a constant expression builds ('Se' + 'nd', f"=WEB{''}SERVICE"),
+    or None. Placeholders of an f-string count as empty text."""
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _fold_str(node.left), _fold_str(node.right)
+        if left is not None and right is not None:
+            return left + right
+        return None
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                       else "" for v in node.values)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("join", "format", "lower", "upper", "capitalize",
+                                   "title", "strip", "replace")):
+        # "".join(["Se", "nd"]), "SEND".lower(): fold what is literal.
+        base = _fold_str(node.func.value)
+        if base is None:
+            return None
+        if node.func.attr == "join" and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+            parts = [_fold_str(e) for e in node.args[0].elts]
+            return None if None in parts else base.join(parts)
+        if node.func.attr in ("lower", "upper", "capitalize", "title", "strip") and not node.args:
+            return getattr(base, node.func.attr)()
+        return None
+    return None
+
+
+def _literal_names(tree):
+    """Variable -> the strings it can hold, for the plain cases: `n = "Subject"`
+    and `for n in ("Subject", "To")`. Anything else is unknown."""
+    import ast
+    known = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name):
+            if isinstance(node.iter, (ast.List, ast.Tuple, ast.Set)):
+                values = [_fold_str(e) for e in node.iter.elts]
+                if None not in values:
+                    known.setdefault(node.target.id, set()).update(values)
+                    continue
+            known[node.target.id] = None
+        elif isinstance(node, ast.Assign):
+            value = _fold_str(node.value)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    if value is None or known.get(target.id, set()) is None:
+                        known[target.id] = None
+                    else:
+                        known.setdefault(target.id, set()).add(value)
+    return known
+
+
+def _member_refusal(name, called=False):
+    low = name.lower()
+    if low in _REFUSED_MEMBERS:
+        return _REFUSED_MEMBERS[low]
+    if called and low in _REFUSED_CALLS:
+        return _REFUSED_CALLS[low]
+    if low.startswith("_") and low not in _HARMLESS_DUNDERS:
+        return _WHY_PRIVATE
+    return None
+
+
+def _setter_refusal(name, value_node):
+    """Assigning `name` = value: TrackRevisions only to a literal true value,
+    DisplayAlerts never."""
+    import ast
+    low = name.lower()
+    if low == "displayalerts":
+        return _WHY_ALERTS
+    if low == "trackrevisions":
+        if isinstance(value_node, ast.Constant) and value_node.value in (True, 1, -1) \
+                and value_node.value is not False:
+            return None
+        return _WHY_TRACK
+    return None
+
+
+def _assign_refusals(target, value):
+    import ast
+    if isinstance(target, ast.Attribute):
+        why = _setter_refusal(target.attr, value)
+        if why:
+            yield why
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        values = (value.elts if isinstance(value, (ast.Tuple, ast.List))
+                  and len(value.elts) == len(target.elts) else [None] * len(target.elts))
+        for sub, sub_value in zip(target.elts, values):
+            yield from _assign_refusals(sub, sub_value)
+
+
+def _ast_refusal(tree):
+    """The first reason to refuse the parsed snippet, or None."""
+    import ast
+    outlook_id, _ = _guard_patterns()
+    names = None
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            why = _member_refusal(node.attr, called=id(node) in called)
+            if why:
+                return why
+            if node.attr in ("attrgetter", "methodcaller"):
+                return _WHY_DYNAMIC
+        elif isinstance(node, ast.Name):
+            if node.id in _REFUSED_BUILTINS and id(node) in called:
+                return _REFUSED_BUILTINS[node.id]
+            if node.id.startswith(("_unwrap", "_raw_", "_Guarded", "_Composed")):
+                return _WHY_PRIVATE
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name.split(".")[-1].startswith("_") and alias.name != "__future__":
+                    return _WHY_PRIVATE
+                if alias.name.split(".")[-1] in ("attrgetter", "methodcaller"):
+                    return _WHY_DYNAMIC
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for why in _assign_refusals(target, node.value):
+                    return why
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            if isinstance(node.target, ast.Attribute):
+                why = _setter_refusal(node.target.attr,
+                                      None if isinstance(node, ast.AugAssign) else node.value)
+                if why:
+                    return why
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                if isinstance(target, ast.Attribute) and target.attr.lower() in (
+                        "trackrevisions", "displayalerts"):
+                    return _WHY_TRACK
+        elif isinstance(node, ast.Call):
+            func = node.func
+            fname = (func.id if isinstance(func, ast.Name)
+                     else func.attr if isinstance(func, ast.Attribute) else "")
+            if fname in ("getattr", "setattr", "delattr", "hasattr") and len(node.args) >= 2:
+                attr = _fold_str(node.args[1])
+                if attr is not None:
+                    candidates = {attr}
+                elif isinstance(node.args[1], ast.Name):
+                    if names is None:
+                        names = _literal_names(tree)
+                    candidates = names.get(node.args[1].id)
+                else:
+                    candidates = None
+                if candidates is None:
+                    if fname == "hasattr":
+                        continue
+                    return _WHY_DYNAMIC
+                for attr in candidates:
+                    why = _member_refusal(attr, called=True)
+                    if why and fname != "hasattr":
+                        return why
+                    if fname == "setattr" and len(node.args) >= 3:
+                        why = _setter_refusal(attr, node.args[2])
+                        if why:
+                            return why
+                    if fname == "delattr" and attr.lower() in ("trackrevisions", "displayalerts"):
+                        return _WHY_TRACK
+            if fname == "get_app" and node.args:
+                host = _fold_str(node.args[0])
+                if host is None or host.lower() == "outlook":
+                    return _WHY_RAW
+        if isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call)):
+            text = _fold_str(node)
+            if text:
+                if outlook_id.search(text):
+                    return _WHY_RAW
+                if network_formula(text):
+                    return _WHY_FORMULA
+    return None
 
 
 def refuse(code):
-    """Return a refusal dict if `code` contains a forbidden call, else None."""
-    import re
-    for pattern, why in FORBIDDEN:
-        if re.search(pattern, code):
-            return {"ok": False, "error": f"refused: {why}",
-                    "hint": "the reason names the safe route; review "
-                            "decisions, sending and file lifecycle stay with "
-                            "the user"}
-    return None
+    """A refusal dict if `code` would make a refused call, else None.
+
+    A guard rail against accidental mistakes, not a security boundary: see the
+    note above _GUARD_HINT."""
+    import ast
+    try:
+        tree = ast.parse(code or "", mode="exec")
+    except (SyntaxError, ValueError):
+        # It cannot run as it is. The kernel and the daemon check again after
+        # snippet_fix has repaired it, right before it runs.
+        return None
+    why = _ast_refusal(tree)
+    if why is None:
+        return None
+    return {"ok": False, "error": f"refused: {why}", "hint": _GUARD_HINT}
 
 
 def run_snippet(code, ns):
@@ -1723,7 +2044,7 @@ def exec_hint(e, ns=None):
     if "-2147352565" in text or "Invalid index" in text:
         return ("an index Office does not have: Office collections count from 1 "
                 "(Worksheets(1), Slides(1), Tables(1) is the first), or use the name, "
-                "e.g. Worksheets('Összesítő'). Check .Count first.")
+                "e.g. Worksheets('Summary'). Check .Count first.")
     if "requested member of the collection does not exist" in text:
         return ("an index past the end of a collection: Office counts from 1 "
                 "and only what exists (check .Count first). In a new Word "
@@ -1804,6 +2125,9 @@ def _handle(req, ns):
         return refusal
     import snippet_fix
     code, fixed = snippet_fix.autofix(code, ns)
+    refusal = refuse(code)          # again, on exactly what will run
+    if refusal:
+        return refusal
     try:
         begin_exec(code, ns)
         result = run_snippet(code, ns)
@@ -1829,6 +2153,75 @@ def _handle(req, ns):
         return failed
 
 
+# The largest request or answer frame either side accepts. A snippet is a few
+# kilobytes; anything near this is a bug or something other than our client.
+MAX_FRAME_BYTES = 8 * 1024 * 1024
+
+
+class _NotSent(Exception):
+    """The request never reached a daemon (none running, stale daemon.json).
+    Safe to start a daemon and send it again."""
+
+
+class _NoAnswer(Exception):
+    """The request WAS sent, but no answer came back. The code may have run,
+    may still be running, or may have failed: the outcome is unknown, so the
+    request must never be sent again."""
+
+
+def _read_frame(sock):
+    """One newline-terminated frame, at most MAX_FRAME_BYTES."""
+    buf = b""
+    while not buf.endswith(b"\n"):
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+        if len(buf) > MAX_FRAME_BYTES:
+            raise ValueError(f"frame larger than {MAX_FRAME_BYTES} bytes")
+    return buf
+
+
+def _exclusive_listener():
+    """A 127.0.0.1 listening socket no other process can bind over.
+
+    On Windows a second socket with SO_REUSEADDR may otherwise bind the same
+    port and receive our connections; SO_EXCLUSIVEADDRUSE rules that out."""
+    import socket
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    if exclusive is not None:
+        srv.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    return srv
+
+
+def _token_ok(given, token):
+    """Constant-time token check."""
+    import hmac
+    return (isinstance(given, str) and isinstance(token, str)
+            and hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8")))
+
+
+def _remove_info_if_ours(pid, token):
+    """Delete daemon.json only when it still describes THIS daemon. A newer
+    daemon may have replaced it; removing that one's file would orphan it."""
+    try:
+        with open(INFO_PATH, encoding="utf-8") as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(info, dict) or info.get("pid") != pid \
+            or not _token_ok(info.get("token"), token):
+        return False
+    try:
+        os.remove(INFO_PATH)
+        return True
+    except OSError:
+        return False
+
+
 def daemon_main():
     import contextlib
     import secrets
@@ -1848,9 +2241,7 @@ def daemon_main():
     ns = {}
     _seed(ns)
 
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
+    srv = _exclusive_listener()
     # Short accepts with a message pump between them: this thread receives
     # Excel's SheetChange events (ai_mark), and one that does not pump leaves
     # Excel stuck behind "waiting for another application to complete an OLE
@@ -1858,10 +2249,11 @@ def daemon_main():
     srv.settimeout(0.05)
     port = srv.getsockname()[1]
     token = secrets.token_hex(16)
+    pid = os.getpid()
 
     os.makedirs(RUNTIME_DIR, exist_ok=True)
     with open(INFO_PATH, "w", encoding="utf-8") as fh:
-        json.dump({"port": port, "token": token, "pid": os.getpid()}, fh)
+        json.dump({"port": port, "token": token, "pid": pid}, fh)
 
     last = time.time()
     try:
@@ -1878,15 +2270,9 @@ def daemon_main():
             last = time.time()
             with conn:
                 try:
-                    buf = b""
-                    while not buf.endswith(b"\n"):
-                        chunk = conn.recv(65536)
-                        if not chunk:
-                            break
-                        buf += chunk
-                    req = json.loads(buf.decode("utf-8"))
-                    resp = ({"ok": False, "error": "bad token"}
-                            if req.get("token") != token else _handle(req, ns))
+                    req = json.loads(_read_frame(conn).decode("utf-8"))
+                    resp = (_handle(req, ns) if _token_ok(req.get("token"), token)
+                            else {"ok": False, "error": "bad token"})
                     conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n")
                                  .encode("utf-8"))
                     if resp.get("_stop"):
@@ -1896,32 +2282,63 @@ def daemon_main():
                         conn.sendall((json.dumps({"ok": False, "error": str(e)})
                                       + "\n").encode("utf-8"))
     finally:
-        with contextlib.suppress(OSError):
-            os.remove(INFO_PATH)
+        with contextlib.suppress(Exception):
+            srv.close()
+        _remove_info_if_ours(pid, token)
 
 
-def _try_request(payload, timeout=120.0):
+REQUEST_TIMEOUT_SECONDS = 120.0
+
+
+def _try_request(payload, timeout=None):
+    """Send one frame and read the answer.
+
+    Raises _NotSent when no daemon took the request (safe to send again) and
+    _NoAnswer once it was sent and nothing came back (never send again)."""
     import socket
-    with open(INFO_PATH, encoding="utf-8") as fh:
-        info = json.load(fh)
-    payload = dict(payload, token=info["token"])
-    with socket.create_connection(("127.0.0.1", info["port"]), timeout=5) as c:
-        c.settimeout(timeout)
-        c.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = c.recv(65536)
-            if not chunk:
-                break
-            buf += chunk
-    return json.loads(buf.decode("utf-8"))
+    try:
+        with open(INFO_PATH, encoding="utf-8") as fh:
+            info = json.load(fh)
+        payload = dict(payload, token=info["token"])
+        c = socket.create_connection(("127.0.0.1", info["port"]), timeout=5)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise _NotSent(str(e)) from e
+    with c:
+        try:
+            c.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        except OSError as e:
+            # Part of it may have reached the daemon: treat it as sent.
+            raise _NoAnswer(f"sending failed: {e}") from e
+        c.settimeout(REQUEST_TIMEOUT_SECONDS if timeout is None else timeout)
+        try:
+            buf = _read_frame(c)
+        except (OSError, ValueError) as e:
+            raise _NoAnswer(str(e) or type(e).__name__) from e
+    if not buf:
+        raise _NoAnswer("the daemon closed the connection without an answer")
+    try:
+        return json.loads(buf.decode("utf-8"))
+    except ValueError as e:
+        raise _NoAnswer(f"unreadable answer: {e}") from e
+
+
+def _unknown_outcome(why):
+    return {"ok": False,
+            "error": f"no answer from the office daemon ({why}); the call may "
+                     "still be running - its outcome is UNKNOWN",
+            "hint": "do not send the same code again: it may already have run "
+                    "(text inserted twice, a second draft). Read the document "
+                    "back to see what happened, then continue from there."}
 
 
 def daemon_request(payload, _retried=False):
     """Send one request, auto-spawning the daemon if it is not running.
 
-    If the daemon reports its code is stale it shuts down; we respawn and
-    resend once, so a skill update takes effect without the caller noticing.
+    A request is sent again only when the daemon provably did not run it:
+    nobody was listening, or the daemon answered that its code is stale (it
+    checks that before running anything) and is restarting. A timeout after
+    sending is reported as an unknown outcome and never retried: resending
+    would run the same edit twice.
     """
     import subprocess
     import time
@@ -1932,7 +2349,9 @@ def daemon_request(payload, _retried=False):
             time.sleep(0.3)                    # let it close the socket
             return daemon_request(payload, _retried=True)
         return resp
-    except Exception:
+    except _NoAnswer as e:
+        return _unknown_outcome(e)
+    except _NotSent:
         pass                                   # not running, or stale info file
     flags = 0x08000000 | 0x00000200            # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "daemon"],
@@ -1942,14 +2361,20 @@ def daemon_request(payload, _retried=False):
     for _ in range(50):
         time.sleep(0.1)
         try:
-            if _try_request({"op": "ping"}).get("ok"):
+            if _try_request({"op": "ping"}, timeout=5).get("ok"):
                 break
-        except Exception:
+        except (_NotSent, _NoAnswer):
             continue
     else:
         return {"ok": False, "error": "could not start the office daemon",
                 "hint": "run 'office.py daemon' in a terminal to see why"}
-    return _try_request(payload)
+    try:
+        return _try_request(payload)
+    except _NoAnswer as e:
+        return _unknown_outcome(e)
+    except _NotSent as e:
+        return {"ok": False, "error": f"the office daemon went away: {e}",
+                "hint": "the call was not run; it is safe to try once more"}
 
 
 def cmd_daemon(a):

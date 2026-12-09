@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Meeting organisation in outlook.py against fake Outlook objects: free/busy
 parsing, common free times, rooms, the description rebuilt in Word, and the
 date literal Outlook's Restrict actually understands. No Outlook needed."""
@@ -142,18 +144,18 @@ def calendars(monkeypatch):
             fb_day(("08:00", "09:00"), ("09:00", "10:00", "4"), interval=15), free, free)),
     }
     rooms = {
-        "cedar@example.org": FakeRecipient("Cedar", "cedar@example.org", week(
+        "room8@example.org": FakeRecipient("Room 8", "room8@example.org", week(
             fb_day(("12:00", "13:00"), interval=15), free, free, free, free)),
-        "birch@example.org": FakeRecipient("Birch", "birch@example.org", week(free)),
+        "large.hall@example.org": FakeRecipient("Large Hall", "large.hall@example.org", week(free)),
     }
     ns = FakeNs({**people, **rooms}, week(free, free, free, free, free))
     monkeypatch.setattr(outlook, "_raw_ns", lambda: ns)
     monkeypatch.setattr(outlook, "working_hours", lambda: {
         "start": "08:00", "end": "16:30", "days": [0, 1, 2, 3, 4], "source": "test"})
     monkeypatch.setattr(outlook, "_all_rooms", lambda: [
-        {"name": "Birch", "email": "birch@example.org", "capacity": 30},
-        {"name": "Cedar", "email": "cedar@example.org", "capacity": 8},
-        {"name": "Aspen", "email": "aspen@example.org", "capacity": 2},
+        {"name": "Large Hall", "email": "large.hall@example.org", "capacity": 30},
+        {"name": "Room 8", "email": "room8@example.org", "capacity": 8},
+        {"name": "Small Room", "email": "small.room@example.org", "capacity": 2},
         {"name": "Office", "email": "office@example.org", "capacity": None}])
     return ns
 
@@ -166,8 +168,8 @@ def test_slots_suit_everyone_and_carry_the_smallest_free_room(calendars):
     # Monday: Smith busy until 12, Doe from 13 -> 12:00 is the only hour
     assert (first["start"], first["end"]) == ("2099-11-30 12:00", "2099-11-30 13:00")
     assert first["conflicts"] == []
-    # Cedar (8) is booked at 12, so the next smallest that fits is offered
-    assert [room["name"] for room in first["rooms"]] == ["Birch"]
+    # Room 8 (8) is booked at 12, so the next smallest that fits is offered
+    assert [room["name"] for room in first["rooms"]] == ["Large Hall"]
     days = [s["start"][:10] for s in r["slots"]]
     assert "2099-12-01" not in days           # Smith is out of office all Tuesday
     assert len(set(days)) == len(days)        # one per day before a second
@@ -198,7 +200,7 @@ def test_no_common_time_returns_the_least_bad_with_conflicts_named(calendars):
 
 def test_find_rooms_by_capacity_and_free(calendars):
     rows = outlook.find_rooms(min_capacity=8, start=MONDAY.replace(hour=12), minutes=60)
-    assert [(r["name"], r["free"]) for r in rows] == [("Cedar", False), ("Birch", True)]
+    assert [(r["name"], r["free"]) for r in rows] == [("Room 8", False), ("Large Hall", True)]
     assert [r["name"] for r in outlook.find_rooms()][-1] == "Office"   # no capacity: last
 
 
@@ -312,11 +314,11 @@ def test_new_meeting_invites_the_room_as_resource_and_says_not_sent(monkeypatch)
     monkeypatch.setattr(outlook, "_add_teams", lambda raw: setattr(raw, "Body", raw.Body +
                         " https://teams.microsoft.com/l/meetup-join/x") or "added by the Teams add-in")
     m = outlook.new_appointment("Kick-off", "2099-12-01 10:00", attendees=["John Smith"],
-                                room={"name": "Cedar", "email": "cedar@example.org", "capacity": 8},
+                                room={"name": "Room 8", "email": "room8@example.org", "capacity": 8},
                                 teams=True, html="<p>Agenda</p>")
     assert [(r["type"], r["name"]) for r in m["recipients"]] == [
-        ("required", "John Smith"), ("resource", "cedar@example.org")]
-    assert m["location"] == "cedar@example.org"          # Outlook's own, not doubled
+        ("required", "John Smith"), ("resource", "room8@example.org")]
+    assert m["location"] == "room8@example.org"          # Outlook's own, not doubled
     assert m["teams"] is True and m["status"].startswith("NOT sent")
     assert m["description"] == "formatted" and item.doc.text.startswith("Agenda\r")
 

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Build small PDFs for the tests: a page of text, or a "scanned" page that
 has only a drawing and no text layer, which is what sends a page to OCR.
 

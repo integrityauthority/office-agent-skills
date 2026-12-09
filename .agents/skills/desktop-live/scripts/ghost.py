@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """The agent's own pointer: a blue arrow drawn on top of the screen, separate
 from the user's mouse. It glides to the control the agent acts on and shows a
 ring where it "clicks", so viewers can follow along while the user keeps their

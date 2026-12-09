@@ -1,12 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """local-web-reader: the keyless web_extract backend for Hermes. No network:
 the address check refuses before any request, and every test of the reading
 pipeline replaces `fetch` with a stand-in."""
 from __future__ import annotations
 
 import importlib.util
+import socket
 import sys
 import types
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -14,8 +18,9 @@ import pytest
 from pdfbuilder import build_pdf
 
 PLUGIN = Path(__file__).resolve().parent.parent / "plugins" / "local-web-reader"
-if str(PLUGIN / "scripts") not in sys.path:
-    sys.path.insert(0, str(PLUGIN / "scripts"))
+SCRIPTS = Path(__file__).resolve().parent.parent / ".agents" / "skills" / "web-reader" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
 import web_reader  # noqa: E402
 
 
@@ -106,8 +111,83 @@ def test_a_redirect_to_a_private_address_is_refused():
     assert "private or local" in str(caught.value.reason)
 
 
+# --- DNS rebinding: resolve once, check every address, connect to the checked one ---------------
+def fake_dns(monkeypatch, *answers):
+    """getaddrinfo answering with the given addresses, one answer per call
+    (the last one repeats). Returns the list of names asked for."""
+    asked = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        asked.append(host)
+        ips = answers[min(len(asked), len(answers)) - 1]
+        return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
+                for ip in ips]
+
+    monkeypatch.setattr(web_reader.socket, "getaddrinfo", getaddrinfo)
+    return asked
+
+
+def no_connection(monkeypatch):
+    """Record every connection attempt instead of making one."""
+    made = []
+
+    def create_connection(address, *args, **kwargs):
+        made.append(address)
+        raise ConnectionRefusedError("test: no network")
+
+    monkeypatch.setattr(web_reader.socket, "create_connection", create_connection)
+    return made
+
+
+def test_a_name_that_resolves_to_any_private_address_is_refused(monkeypatch):
+    fake_dns(monkeypatch, ["93.184.215.14", "127.0.0.1"])
+    made = no_connection(monkeypatch)
+    with pytest.raises(web_reader.BlockedAddress):
+        web_reader._connect_checked(("mixed.example.com", 443))
+    assert made == []
+
+
+def test_the_connection_goes_to_the_checked_address(monkeypatch):
+    fake_dns(monkeypatch, ["93.184.215.14"])
+    made = no_connection(monkeypatch)
+    with pytest.raises(ConnectionRefusedError):
+        web_reader._connect_checked(("example.com", 443))
+    assert made == [("93.184.215.14", 443)]        # the IP, never the name again
+
+
+def test_dns_rebinding_between_check_and_connection_is_refused(monkeypatch):
+    # First answer (the up-front check): public. Second (the connection): loopback.
+    asked = fake_dns(monkeypatch, ["93.184.215.14"], ["127.0.0.1"])
+    made = no_connection(monkeypatch)
+    result = web_reader.read("http://rebind.example.com/")
+    assert "private or local" in result["error"]
+    assert asked == ["rebind.example.com", "rebind.example.com"] and made == []
+
+
+def test_https_connection_keeps_the_name_for_sni_and_host(monkeypatch):
+    fake_dns(monkeypatch, ["93.184.215.14"])
+    made = no_connection(monkeypatch)
+    connection = web_reader._PinnedHTTPSConnection("example.com", 443)
+    assert connection.host == "example.com"          # used for SNI, certificate check and Host
+    with pytest.raises(ConnectionRefusedError):
+        connection.connect()
+    assert made == [("93.184.215.14", 443)]
+
+
+def test_every_redirect_hop_is_checked_at_connection_time(monkeypatch):
+    # The opener uses the pinned handlers, so a redirect target's connection
+    # is checked the same way as the first one.
+    fake_dns(monkeypatch, ["127.0.0.1"])
+    made = no_connection(monkeypatch)
+    request = urllib.request.Request("http://hop.example.com/next")
+    request.timeout = 5
+    with pytest.raises(urllib.error.URLError) as caught:
+        web_reader._PinnedHTTPHandler().http_open(request)
+    assert isinstance(caught.value.reason, web_reader.BlockedAddress) and made == []
+
+
 def test_reader_does_not_shell_out():
-    source = (PLUGIN / "scripts" / "web_reader.py").read_text(encoding="utf-8")
+    source = (SCRIPTS / "web_reader.py").read_text(encoding="utf-8")
     for banned in ("subprocess", "os.system", "exec(", "eval("):
         assert banned not in source
 
@@ -145,12 +225,35 @@ def test_read_html(served):
     assert served.agents == [web_reader.USER_AGENT]
 
 
-def test_browser_agent_only_after_403(served):
+def test_the_default_user_agent_names_the_tool():
+    assert web_reader.USER_AGENT.startswith(f"local-web-reader/{web_reader.VERSION} (+https://")
+    assert "Mozilla" not in web_reader.USER_AGENT and "Chrome" not in web_reader.USER_AGENT
+
+
+def test_no_browser_agent_by_default(served, monkeypatch):
+    monkeypatch.delenv("WEB_READER_BROWSER_UA", raising=False)
+    served.pages["https://example.com/b"] = {web_reader.USER_AGENT: 403,
+                                              "default": (PAGE.encode("utf-8"), "text/html")}
+    result = web_reader.read("https://example.com/b")
+    assert "error" in result and "browser" in result["error"]
+    assert served.agents == [web_reader.USER_AGENT]
+
+
+@pytest.mark.parametrize("setting", ["on", "ON", "1"])
+def test_browser_agent_after_403_when_turned_on(served, monkeypatch, setting):
+    monkeypatch.setenv("WEB_READER_BROWSER_UA", setting)
     served.pages["https://example.com/b"] = {web_reader.USER_AGENT: 403,
                                               "default": (PAGE.encode("utf-8"), "text/html")}
     result = web_reader.read("https://example.com/b")
     assert "content" in result
     assert served.agents == [web_reader.USER_AGENT, web_reader.BROWSER_AGENT]
+
+
+def test_browser_agent_not_used_for_other_errors(served, monkeypatch):
+    monkeypatch.setenv("WEB_READER_BROWSER_UA", "on")
+    served.pages["https://example.com/gone"] = 404
+    assert "404" in web_reader.read("https://example.com/gone")["error"]
+    assert served.agents == [web_reader.USER_AGENT]
 
 
 def test_refused_twice_points_to_the_browser(served):

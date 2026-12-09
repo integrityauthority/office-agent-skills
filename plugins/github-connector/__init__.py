@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """GitHub Connector -- let Hermes bulk-manage GitHub issues and their GitHub
 Projects fields.
 
@@ -129,7 +131,11 @@ DELETE_SCHEMA = {
 
 APPLY_SCHEMA = {
     "type": "object",
-    "properties": {"plan_id": {"type": "string", "description": "The plan_id of a plan the user approved."}},
+    "properties": {"plan_id": {"type": "string", "description": "The plan_id of a plan the user approved."},
+                   "confirm_delete": {"type": "boolean",
+                                      "description": "Required (true) for a plan that deletes a project, and only "
+                                                     "when the user explicitly asked in the chat to delete that "
+                                                     "very project. Leave it out for every other plan."}},
     "required": ["plan_id"],
 }
 
@@ -234,7 +240,8 @@ def register(ctx):
         a = args or {}
         plan_id = a.get("plan_id", "")
         # An unknown plan is reported as such, before any token is looked up.
-        return answer(lambda: gt.apply_plan(plan_id, client() if plan_id in gt.PLANS else None))
+        return answer(lambda: gt.apply_plan(plan_id, client() if plan_id in gt.PLANS else None,
+                                            confirm_delete=bool(a.get("confirm_delete"))))
 
     # The tool-search catalogue shows the first sentence of each description,
     # cut at 60 characters; tests/test_plugins.py holds every tool to that.
@@ -296,8 +303,8 @@ def register(ctx):
         "github_project_plan_delete", "github", DELETE_SCHEMA, _plan_delete,
         description=("Plan deleting a GitHub Projects board. "
                      "Looks the project up by number and shows its title and item counts; deletes nothing. "
-                     "Deletion cannot be undone: apply with github_tickets_apply only after the user approves "
-                     "that very project by name."),
+                     "Deletion cannot be undone: apply with github_tickets_apply and confirm_delete=true only "
+                     "after the user explicitly asked to delete that very project by name."),
         emoji="\N{WASTEBASKET}",
     )
     ctx.register_tool(

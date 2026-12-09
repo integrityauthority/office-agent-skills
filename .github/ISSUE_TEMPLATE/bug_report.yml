@@ -1,0 +1,42 @@
+name: Bug report
+description: Something in a skill or plugin does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **No personal or confidential data here.** This repository is public: do not paste real mail, documents, names, e-mail addresses, tokens, host names or screenshots of them. Reduce the problem to a made-up example.
+        A security problem goes through private reporting instead (Security tab → Report a vulnerability).
+  - type: dropdown
+    id: package
+    attributes:
+      label: Skill or plugin
+      options: [office-live / office-connector, m365-graph / ms-graph-connector, file-reader / file-connector, github-tickets / github-connector, desktop-live, local-web-reader, other]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The plugin or skill version (plugin.yaml or SKILL.md).
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Agent and platform
+      description: For example Hermes Agent on Windows 11 with Office 365, Claude Code, Codex.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: Steps to reproduce with a made-up example, the error text, and what should have happened.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: This issue contains no personal data, confidential content, tokens or internal host names.
+          required: true

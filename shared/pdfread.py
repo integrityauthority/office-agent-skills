@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """One way to read a PDF, shared by the file-reader and m365-graph skills.
 
 This file is the source. `tools/sync_plugins.py` copies it into
@@ -450,7 +452,7 @@ def read_pages(data, pages=None, ocr="auto", tables=True, ocr_limit=None):
             "pages": ranges(local_pages),
             "how": "These pages were read by Windows OCR on this machine: fast, but tables come "
                    "back as loose lines and digits can slip. If the text looks wrong, call again "
-                   "with ocr='server' and those pages; the organisation's OCR server reads them "
+                   "with ocr='server' and those pages; your OCR server reads them "
                    "with table structure.",
         }
     cloud_offer = None

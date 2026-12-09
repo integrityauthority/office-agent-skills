@@ -1,0 +1,69 @@
+# Not a Python package: the skills are installed as directories (see the
+# README). This file names the supported Python and each plugin's
+# dependencies, so outside Hermes they install with one command, e.g.
+#
+#   pip install ".[office]"        # office-connector / office-live
+#   pip install ".[files]"         # file-connector / file-reader
+#   pip install ".[graph]"         # ms-graph-connector / m365-graph
+#   pip install ".[github]"        # github-connector / github-tickets
+#   pip install ".[web]"           # local-web-reader / web-reader
+#   desktop-connector / desktop-live: the standard library only
+#
+# The lists mirror python_dependencies in each plugin.yaml
+# (tests/test_packaging.py keeps them in step).
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "office-agent-skills"
+version = "2.0.0"
+description = "Agent skills and plugins for office work: Office over COM, Microsoft 365, files, GitHub issues."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Integritás Hatóság (Integrity Authority, Hungary) and contributors" }]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+office = ["pywin32; sys_platform == 'win32'", "openpyxl", "mcp"]
+files = [
+    "pypdfium2", "pdfminer.six", "pdfplumber", "olefile", "openpyxl", "xlrd", "pillow", "pypdf",
+    "winrt-runtime>=3,<5; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams; sys_platform == 'win32'",
+    "winrt-Windows.Globalization; sys_platform == 'win32'",
+    "winrt-Windows.Foundation; sys_platform == 'win32'",
+]
+graph = [
+    "msal", "msal-extensions", "requests", "python-docx", "openpyxl", "pypdfium2", "pdfplumber", "pillow", "pdfminer.six",
+    "winrt-runtime>=3,<5; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams; sys_platform == 'win32'",
+    "winrt-Windows.Globalization; sys_platform == 'win32'",
+    "winrt-Windows.Foundation; sys_platform == 'win32'",
+]
+github = ["openpyxl"]
+desktop = []
+web = ["pypdf>=4,<8"]
+
+[project.urls]
+Homepage = "https://github.com/integrityauthority/office-agent-skills"
+Issues = "https://github.com/integrityauthority/office-agent-skills/issues"
+
+[tool.setuptools]
+packages = []
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+# The plugin copies are generated from .agents/skills and shared/.
+extend-exclude = ["plugins/*/skills"]
+
+[tool.ruff.lint]
+# Real bugs only: syntax errors, undefined names, unused imports and
+# variables, mutable defaults. Style is left to review.
+select = ["E9", "F63", "F7", "F82", "F401", "F811", "F841", "B006"]

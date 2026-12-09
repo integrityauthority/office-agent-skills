@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Read an Outlook .msg file without Outlook.
 
 A .msg is an OLE compound file holding MAPI properties ([MS-OXMSG]). Every

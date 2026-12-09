@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Bulk-manage GitHub issues and their GitHub Projects (V2) fields.
 
 One module, two ways in:
@@ -1197,7 +1199,8 @@ class Plan:
         out["next"] = ("Show this plan to the user. Only after they approve it, call github_tickets_apply "
                        "with this plan_id." if out["plan_id"] else "Nothing to change.")
         if self.deletes:
-            out["next"] += " Deleting a project cannot be undone: name the project when you ask."
+            out["next"] += (" Deleting a project cannot be undone: name the project when you ask, and apply with "
+                            "confirm_delete=true only after the user explicitly asked for the deletion.")
         return out
 
 
@@ -1393,11 +1396,21 @@ def plan_create(tickets: Sequence[Dict[str, Any]], org: Optional[str] = None, pr
     return plan.summary(store_plan(plan))
 
 
-def apply_plan(plan_id: str, client: Optional[GitHubClient] = None) -> Dict[str, Any]:
-    """Carry out a stored plan, exactly as it was shown. Failures do not stop the rest."""
-    plan = PLANS.pop(plan_id, None)
+def apply_plan(plan_id: str, client: Optional[GitHubClient] = None, confirm_delete: bool = False) -> Dict[str, Any]:
+    """Carry out a stored plan, exactly as it was shown. Failures do not stop the rest.
+
+    A plan that deletes a project also needs ``confirm_delete=True``: the
+    caller states that the user explicitly asked for that deletion. Without
+    it nothing runs and the plan is kept, so it can be applied once confirmed.
+    """
+    plan = PLANS.get(plan_id)
     if plan is None:
         raise ConfigError(f"No plan '{plan_id}' (plans are kept for an hour and run once). Make the plan again.")
+    if plan.deletes and not confirm_delete:
+        names = ", ".join(f"#{d['number']} '{d['title']}'" for d in plan.deletes)
+        raise ConfigError(f"This plan deletes project {names}, which cannot be undone. Apply it with "
+                          "confirm_delete=true only after the user explicitly asked to delete that project.")
+    PLANS.pop(plan_id, None)
     gh = _client(client)
     done, failed = [], []
     for change in plan.changes:
@@ -1470,15 +1483,16 @@ def _print_result(result: Dict[str, Any]) -> int:
     return len(result["failed"])
 
 
-def _run_plan(summary: Dict[str, Any], yes: bool, client: GitHubClient) -> int:
-    """Print a plan, and apply it with ``--yes``."""
+def _run_plan(summary: Dict[str, Any], yes: bool, client: GitHubClient, confirm_delete: bool = False) -> int:
+    """Print a plan, and apply it with ``--yes``. ``confirm_delete`` only for
+    ``delete-project``, where the person typed the command and ``--yes`` themselves."""
     _print_plan(summary)
     if not summary["plan_id"]:
         return 0
     if not yes:
         print("\nDry run. Add --yes to apply.")
         return 0
-    return 1 if _print_result(apply_plan(summary["plan_id"], client)) else 0
+    return 1 if _print_result(apply_plan(summary["plan_id"], client, confirm_delete)) else 0
 
 
 def _print_summary(result: Dict[str, Any]) -> None:
@@ -1636,7 +1650,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 _assignments(args.where), args.scope, args.archived)
             return _run_plan(summary, args.yes, gh)
         if args.command == "delete-project":
-            return _run_plan(plan_delete_project(args.number, org, gh), args.yes, gh)
+            return _run_plan(plan_delete_project(args.number, org, gh), args.yes, gh, confirm_delete=args.yes)
         if args.command == "create":
             entry = {"repo": args.repo, "title": args.title, "body": args.body, "assignees": args.assignee,
                      "labels": args.label, "fields": _assignments(args.field)}

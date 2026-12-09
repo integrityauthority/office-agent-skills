@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Fewer failed tool calls in Hermes: repair what a model sends, and keep the
 Office tools in the tool list.
 
@@ -21,10 +23,13 @@ What this module does, from the narrowest to the widest:
 ``repair_tool_call_args``
     the ``tool_call`` bridge: ``calls`` and ``arguments`` as broken JSON text.
 ``install_argument_repair``
-    every tool call: Hermes reads the arguments strictly and drops a call whose
-    JSON it cannot read. This wraps that reader so a broken text is repaired
-    first, and a broken bridge call is fixed before Hermes unwraps it (so its
-    hooks and approvals see the real tool).
+    Hermes reads the arguments strictly and drops a call whose JSON it cannot
+    read. This wraps that reader so a broken text is repaired first, and a
+    broken bridge call is fixed before Hermes unwraps it (so its hooks and
+    approvals see the real tool). Only this plugin's own tools (OWN_TOOLS) are
+    repaired: a bridge call only when every call in it is one of them, plain
+    arguments only when the tool they belong to can be seen and is one of
+    them. Every other tool's arguments reach Hermes exactly as sent.
 ``install_direct_tools``
     keeps office_status and office_exec in the model's tool list while the
     rest stays behind tool search: about 700 tokens, and the Office path no
@@ -47,6 +52,8 @@ from typing import Any, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
+#: The tools this plugin registers: the only ones whose arguments are repaired.
+OWN_TOOLS = frozenset({"office_exec", "office_status", "office_reset"})
 #: Tools kept in the model's tool list with tool search on.
 DIRECT_TOOLS = ("office_status", "office_exec")
 #: Comma-separated tool names that replace DIRECT_TOOLS; "off" keeps none.
@@ -288,6 +295,21 @@ def _is_bridge_call(args: Any) -> bool:
     return isinstance(args, dict) and set(args) == {"calls"}
 
 
+def only_own_tools(entries: Any) -> bool:
+    """True when every entry of a bridge call names one of OWN_TOOLS."""
+    return (isinstance(entries, list) and bool(entries)
+            and all(isinstance(e, dict) and str(e.get("name") or "").strip() in OWN_TOOLS
+                    for e in entries))
+
+
+def repair_own_tool_call_args(args: Any) -> Optional[dict]:
+    """repair_tool_call_args, but only for a bridge call to this plugin's tools."""
+    fixed = repair_tool_call_args(args)
+    if fixed is None or not only_own_tools(fixed.get("calls")):
+        return None
+    return fixed
+
+
 # ------------------------------------------------------------ office_exec ---
 
 def _compiles(code: str) -> bool:
@@ -350,7 +372,7 @@ def on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Optiona
     if tool_name != "tool_call":
         return None
     try:
-        fixed = repair_tool_call_args(args)
+        fixed = repair_own_tool_call_args(args)
     except Exception:  # never block a call because the repair failed
         logger.debug("office-connector: tool_call repair raised", exc_info=True)
         return None
@@ -364,9 +386,38 @@ def _names(entries: Iterable[dict]) -> str:
     return ", ".join(str(e.get("name")) for e in entries)
 
 
-def wrap_argument_reader(original):
+# Local variable names under which Hermes's caller of the argument reader may
+# hold the name of the tool being called. The reader itself is only given the
+# raw text, so this is the one way to tell an office tool from any other.
+_TOOL_NAME_LOCALS = ("tool_name", "function_name", "name")
+
+
+def calling_tool_name(depth: int = 4) -> Optional[str]:
+    """The tool whose arguments are being read, from the reader's callers, or
+    None when it cannot be seen (then no plain arguments are repaired)."""
+    import sys
+    try:
+        frame = sys._getframe(2)
+    except ValueError:
+        return None
+    for _ in range(depth):
+        if frame is None:
+            break
+        for key in _TOOL_NAME_LOCALS:
+            value = frame.f_locals.get(key)
+            if isinstance(value, str) and _TOOL_NAME.fullmatch(value):
+                return value
+        frame = frame.f_back
+    return None
+
+
+def wrap_argument_reader(original, tool_name_of=calling_tool_name):
     """``agent.tool_executor._parse_tool_arguments`` with the repairs in front.
-    Its contract stays: ``(dict, None)`` or ``({}, error_json)``."""
+    Its contract stays: ``(dict, None)`` or ``({}, error_json)``.
+
+    Only this plugin's tools are touched. A bridge call names its tools
+    itself; for plain arguments ``tool_name_of()`` says whose they are, and
+    anything not in OWN_TOOLS (or unknown) keeps Hermes's own answer."""
     if getattr(original, _MARK, False):
         return original
 
@@ -377,11 +428,17 @@ def wrap_argument_reader(original):
                 value = read_arguments_text(raw_arguments)
                 if value is None:
                     return args, error
+                if _is_bridge_call(value):
+                    fixed = repair_tool_call_args(value) or value
+                    if not only_own_tools(fixed.get("calls")):
+                        return args, error
+                elif tool_name_of() not in OWN_TOOLS:
+                    return args, error
                 logger.warning("office-connector: repaired tool call arguments: %s",
                                str(raw_arguments)[:120])
                 args, error = value, None
             if _is_bridge_call(args):
-                fixed = repair_tool_call_args(args)
+                fixed = repair_own_tool_call_args(args)
                 if fixed is not None:
                     logger.warning("office-connector: repaired tool_call JSON (%s)",
                                    _names(fixed["calls"]))

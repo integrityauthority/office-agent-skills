@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Microsoft Graph Connector — give Hermes read access to the signed-in
 user's own Microsoft 365 content.
 
@@ -7,9 +9,13 @@ Skill ships; `tools/sync_plugins.py` copies it here and CI fails if the two
 drift. Edit the skill, not this copy.
 
 The read-only posture is enforced in that module, not here: `graph()` refuses
-any non-GET call unless it names a write area from a fixed list and the
-request path belongs to that area. This plugin exposes no write tool at all,
-so nothing it registers can change anything in the tenant.
+any non-GET call unless the user enabled a write area in MSGRAPH_ALLOW_WRITE,
+the call names that area and the request path belongs to it. This plugin
+exposes no write tool at all, so nothing it registers can change anything in
+the tenant.
+
+Sign-in needs an app registration of your own: MSGRAPH_CLIENT_ID (and
+MSGRAPH_TENANT_ID). Without it every tool answers with the setup steps.
 """
 from pathlib import Path
 import json
@@ -60,7 +66,7 @@ GET_SCHEMA = {
             "type": "string",
             "enum": ["auto", "server", "cloud", "never"],
             "description": "For a PDF /content, scanned pages. auto: Windows OCR on this machine. "
-                           "server: the organisation's OCR server, better for tables; use it when the "
+                           "server: your own OCR server (OCR_URL), better for tables; use it when the "
                            "auto text looks wrong. cloud: the cloud model, only after the user agreed.",
         },
     },
@@ -102,32 +108,51 @@ def register(ctx):
     ctx = _FunctionSchemas(ctx)
     mg = _load()
 
+    def _error(error):
+        # The module's GraphError carries a hint for the model; anything else
+        # is reported by type so a crash never surfaces as a traceback.
+        hint = getattr(error, "hint", "")
+        message = str(error) if isinstance(error, mg.GraphError) else             f"{type(error).__name__}: {error}"
+        return json.dumps({"ok": False, "error": message, "hint": hint}, ensure_ascii=False)
+
     def m365_status() -> str:
-        """Signed in? Which scopes were granted, which are missing?"""
+        """Configured? Signed in? Which scopes were granted, which are missing?"""
         try:
-            granted = sorted(mg.granted_scopes())
-        except Exception as error:  # not signed in is the common case, not a crash
-            return json.dumps({"signed_in": False, "detail": str(error)}, ensure_ascii=False)
+            mg.client_id()
+        except mg.GraphError as error:
+            return json.dumps({"signed_in": False, "configured": False,
+                               "detail": str(error), "hint": error.hint}, ensure_ascii=False)
+        granted = sorted(mg.granted_scopes())
         missing = [s for s in mg.READ_SCOPES if s not in granted]
         return json.dumps(
-            {"signed_in": True, "granted": granted, "missing": missing},
+            {"signed_in": bool(granted), "configured": True, "granted": granted,
+             "missing": missing, "write_areas_enabled": sorted(mg.enabled_write_areas())},
             ensure_ascii=False,
         )
 
     def m365_login() -> str:
         """Sign in. Opens a browser window, so the user has to be present."""
-        mg.login()
+        try:
+            mg.login()
+        except Exception as error:
+            return _error(error)
         return m365_status()
 
     def m365_search(query: str, types: str = "", top: int = 15) -> str:
         """Search the user's own mail, files, SharePoint and Teams chats."""
         kinds = [t.strip() for t in types.split(",") if t.strip()] or None
-        return json.dumps(mg.search(query, types=kinds, top=top), ensure_ascii=False, default=str)
+        try:
+            return json.dumps(mg.search(query, types=kinds, top=top), ensure_ascii=False, default=str)
+        except Exception as error:
+            return _error(error)
 
     def m365_get(path: str, params: dict | None = None, ocr: str = "auto") -> str:
         """Any Microsoft Graph GET. Writes are refused inside the module."""
-        return json.dumps(mg.graph("GET", path, params=params, ocr=ocr or "auto"),
-                          ensure_ascii=False, default=str)
+        try:
+            return json.dumps(mg.graph("GET", path, params=params, ocr=ocr or "auto"),
+                              ensure_ascii=False, default=str)
+        except Exception as error:
+            return _error(error)
 
     # Same contract as every Hermes plugin tool: handler(args_dict, **context).
     # The typed functions above stay the implementation; these unpack for the
@@ -170,7 +195,7 @@ def register(ctx):
     ctx.register_tool(
         "m365_search", "m365", SEARCH_SCHEMA, _search,
         description=(
-            "Search your own M365 mail, files, Teams chats and calendar. "
+            "Search your Microsoft 365 mail, files, chats and calendar. "
             "Covers the signed-in user's Outlook mail, OneDrive and SharePoint "
             "documents, Teams chats and calendar. Returns only what "
             "that user can already see. Read-only."

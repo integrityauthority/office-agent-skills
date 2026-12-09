@@ -1,12 +1,12 @@
 manifest_version: 2
 name: ms-graph-connector
-version: 3.0.3
+version: 3.1.0
 description: >-
-  Give Hermes read access to your own Microsoft 365: Outlook mail, OneDrive and
+  Give the agent read access to your own Microsoft 365: Outlook mail, OneDrive and
   SharePoint documents, Teams chats and your calendar, through the Microsoft
   Graph API. It sees exactly what you see and nothing more, signs you in through
   your browser, and cannot write -- every tool here is read-only.
-author: Integritas Hatosag
+author: Integritás Hatóság (Integrity Authority, Hungary)
 kind: standalone
 
 # Nothing platform-specific: it is HTTPS and a browser sign-in.
@@ -36,12 +36,22 @@ python_dependencies:
   - winrt-Windows.Globalization; sys_platform == "win32"
   - winrt-Windows.Foundation; sys_platform == "win32"
 
-# Optional. Unset, the module borrows the public client id Microsoft publishes
-# for its Graph command line tools, which works but makes the tenant's sign-in
-# log name that application rather than this one. Register your own Entra ID
-# application and set this for anything beyond trying the plugin out.
+# MSGRAPH_CLIENT_ID is needed to sign in: the Application (client) ID of a
+# public-client app you register in Microsoft Entra ID (see the README). There
+# is no default. It is listed as optional only so the plugin still loads and
+# every tool can answer with the setup steps instead of disappearing.
+# Temporary opt-in: MSGRAPH_CLIENT_ID=graph-cli borrows Microsoft's Graph
+# command line tools app until you have your own (status warns while it is on).
+# MSGRAPH_TENANT_ID: the Directory (tenant) ID, needed for a single-tenant app.
+# MSGRAPH_ALLOW_WRITE: comma list of write areas the user enables for agents
+# without this plugin (calendar, mail-send, files). This plugin has no write
+# tool, so leave it unset here.
+# msal-extensions (optional, not installed by default) encrypts the token cache
+# with the OS store on macOS and Linux as well.
 optional_env:
   - MSGRAPH_CLIENT_ID
+  - MSGRAPH_TENANT_ID
+  - MSGRAPH_ALLOW_WRITE
   - OCR_LOCAL
   - OCR_LOCAL_LANGUAGE
   - OCR_URL

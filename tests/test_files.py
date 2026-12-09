@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """files.py: reading, searching, attachments and rendering, end to end on
 files generated here. No real documents, no network beyond the fake OCR.
 
@@ -99,6 +101,13 @@ def folder(tmp_path):
     (tmp_path / "notes.txt").write_text("first line\nsecond line résumé\n", encoding="utf-8")
     (tmp_path / "page.html").write_text("<html><head><style>x{}</style></head><body><h1>Title</h1><p>Paragraph</p></body></html>",
                                         encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def output_folder(tmp_path, monkeypatch):
+    """Files are written only inside FILE_READER_OUTPUT_DIR; here, the test's own folder."""
+    monkeypatch.setenv("FILE_READER_OUTPUT_DIR", str(tmp_path))
     return tmp_path
 
 

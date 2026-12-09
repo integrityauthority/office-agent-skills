@@ -13,7 +13,7 @@ description: >-
   attendees' free/busy and out-of-office days, finds times that suit everyone
   within working hours, picks a free meeting room big enough, adds a Teams
   link and a formatted description. Windows for now.
-author: Integritas Hatosag
+author: Integritás Hatóság (Integrity Authority, Hungary)
 kind: standalone
 platforms: [windows]
 
@@ -22,8 +22,8 @@ provides_tools:
   - office_exec
   - office_reset
 
-# toolcalls.py: repairs the broken JSON small models send (for every tool, and
-# for the tool_call bridge), and keeps office_status and office_exec in the
+# toolcalls.py: repairs the broken JSON small models send (for this plugin's own
+# tools and a tool_call bridge to them), and keeps office_status and office_exec in the
 # tool list when tool search hides the rest.
 provides_hooks:
   - pre_tool_call

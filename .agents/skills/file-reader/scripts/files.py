@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Read files on disk as text: PDF (with OCR for scanned pages), Outlook .msg
 and .eml e-mail with their attachments, Word, Excel, PowerPoint, HTML and
 plain text. One call per file instead of a script per file.
@@ -11,7 +13,11 @@ plain text. One call per file instead of a script per file.
     save_attachments(r"C:\\path\\mail.msg")            # write them to a folder
     render_pages(r"C:\\path\\scan.pdf", pages="1")     # PNG to look at
 
-Everything here reads; nothing changes the source file. A PDF page that has a
+Nothing here changes the source file. Saving attachments, unpacking a .zip
+and writing a collect CSV write new files, only inside one output folder
+(FILE_READER_OUTPUT_DIR, or `file-reader` in the system temp folder; see
+archive.py), and saved or extracted files keep the Mark of the Web on Windows.
+Rendered pages go to a bounded cache folder. A PDF page that has a
 text layer never leaves this machine. A scanned page goes to your own OCR
 server when ``OCR_URL`` is set, and to a cloud vision model (``OCR_CLOUD_*``)
 only when the caller passes ``ocr="cloud"``, after the user agreed. The
@@ -66,11 +72,32 @@ class FileError(Exception):
 
 # ------------------------------------------------------------------ helpers ---
 
+CACHE_MAX_FILES = 500           # rendered pages kept; the oldest go first
+CACHE_MAX_AGE = 7 * 24 * 3600   # seconds
+
+
 def _cache_dir(*parts):
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "hermes" / "cache" / "files"
     folder = base.joinpath(*parts)
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def _prune(folder: Path, max_files=CACHE_MAX_FILES, max_age=CACHE_MAX_AGE):
+    """Keep a cache folder bounded: drop files older than max_age, then the
+    oldest beyond max_files. Only plain files directly in the folder."""
+    import time
+    try:
+        entries = sorted(((p.stat().st_mtime, p) for p in folder.iterdir() if p.is_file()), reverse=True)
+    except OSError:
+        return
+    now = time.time()
+    for n, (mtime, p) in enumerate(entries):
+        if n >= max_files or now - mtime > max_age:
+            try:
+                p.unlink()
+            except OSError:
+                pass
 
 
 def _safe_name(name, fallback="file"):
@@ -345,6 +372,7 @@ def render_pdf_pages(data, pages="1", dpi=150, stem="document", box=None):
     try:
         selected = pdfread.parse_pages(pages, len(doc))[:20]
         folder = _cache_dir("render")
+        _prune(folder)
         out = []
         for index in selected:
             png = pdfread.render_png(doc, index, dpi)
@@ -1204,6 +1232,19 @@ def _collect_row(name, data, labels, find, excerpt):
     return row
 
 
+# A CSV cell starting with one of these is read by Excel as a formula. The
+# values come from the documents (an e-mail subject, a first line), so such a
+# cell gets a leading apostrophe and stays text.
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(value):
+    """A CSV cell value that Excel shows as text, never runs as a formula."""
+    if isinstance(value, str) and value.startswith(FORMULA_STARTS):
+        return "'" + value
+    return value
+
+
 def collect_files(path, labels=None, query=None, regex=False, recursive=False,
                   excerpt=COLLECT_EXCERPT, out=None):
     """One row per document in a folder or a .zip: what it is (sender, date,
@@ -1237,14 +1278,13 @@ def collect_files(path, labels=None, query=None, regex=False, recursive=False,
               "rows": rows[:COLLECT_PREVIEW_ROWS]}
     if out or len(rows) > COLLECT_PREVIEW_ROWS:
         import csv
-        table = Path(os.path.expandvars(os.path.expanduser(out))) if out else \
-            _cache_dir("collect") / f"{_safe_name(target.stem or 'collect')}.csv"
-        table = _unique(table) if out and table.exists() else table
+        # Only inside the output folder, like every other file this skill writes.
+        table = _unique(archive.output_path(out, f"{_safe_name(target.stem or 'collect')}.csv"))
         table.parent.mkdir(parents=True, exist_ok=True)
         with table.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows({key: csv_safe(value) for key, value in row.items()} for row in rows)
         result["csv"] = str(table)
         if len(rows) > COLLECT_PREVIEW_ROWS:
             notes.append(f"{len(rows) - COLLECT_PREVIEW_ROWS} more row(s) are in the CSV only.")
@@ -1258,7 +1298,7 @@ def collect_files(path, labels=None, query=None, regex=False, recursive=False,
 
 
 def unpack_file(path, dest=None):
-    """Extract a .zip next to itself (or into dest), safely; never overwrites."""
+    """Extract a .zip into the output folder (or dest inside it), safely; never overwrites."""
     text = os.path.expandvars(os.path.expanduser(str(path or "").strip().strip('"').strip("'")))
     p = Path(text)
     if not p.is_absolute():
@@ -1313,10 +1353,14 @@ def save_attachments(path, dest=None, which=None, include_inline=False):
             chosen += match
     else:
         chosen = [a for a in listing if include_inline or not a["inline"]]
-    folder = Path(os.path.expandvars(os.path.expanduser(dest))) if dest else _cache_dir("attachments", _safe_name(p.stem))
+    # Only inside the output folder; an attachment came from mail, so each
+    # saved file gets the Mark of the Web (Internet zone) on Windows.
+    folder = archive.output_path(dest, f"{_safe_name(p.stem, 'mail')}-attachments")
     folder.mkdir(parents=True, exist_ok=True)
+    source_zone = archive.zone_of(p) or archive.INTERNET_ZONE
     saved = []
     unsaved = []
+    marked = 0
     for item in chosen:
         if item.get("ole_object"):
             unsaved.append(f"{item['index']} ({item['name']}): embedded OLE object, not a file")
@@ -1330,13 +1374,24 @@ def save_attachments(path, dest=None, which=None, include_inline=False):
             target = _unique(folder / _safe_name(name, f"attachment-{item['index']}"))
             target.write_bytes(payload)
             note = ""
+        if archive.mark_of_the_web(target, source_zone, referrer=str(p)):
+            marked += 1
         row = {"index": item["index"], "name": name, "saved_to": str(target),
                "size": target.stat().st_size}
         if note:
             row["note"] = note
+        warning = archive.risk_warning(target.name)
+        if warning:
+            row["warning"] = warning
         saved.append(row)
     skipped = len(listing) - len(chosen)
-    result = {"path": str(p), "folder": str(folder), "saved": saved}
+    result = {"path": str(p), "folder": str(folder), "saved": saved,
+              "mark_of_the_web": bool(saved) and marked == len(saved)}
+    risky = [row["name"] for row in saved if row.get("warning")]
+    if risky:
+        result["warnings"] = [f"{len(risky)} attachment(s) are of an executable, script or macro-enabled "
+                              "type; do not open or run them unless the user trusts the sender: "
+                              + ", ".join(risky)]
     notes = []
     if skipped and which in (None, "", []):
         notes.append(f"{skipped} inline item(s) skipped (signature images); "

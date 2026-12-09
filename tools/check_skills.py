@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Check every skill in this repository against what the publishing path accepts.
 
 A skill leaves here by three routes and each one has its own rules:

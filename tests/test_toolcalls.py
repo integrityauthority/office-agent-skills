@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """office-connector toolcalls.py: repairs of what small models send, and the
 wrappers around Hermes's argument reader and tool-search split. The broken
 calls have the shape of real ones seen from a local model."""
@@ -173,7 +175,7 @@ def _strict(raw):
 
 
 def test_argument_reader_repairs_and_keeps_its_contract():
-    parse = tc.wrap_argument_reader(_strict)
+    parse = tc.wrap_argument_reader(_strict, tool_name_of=lambda: "office_exec")
     assert parse('{"code": "x"}') == ({"code": "x"}, None)
     assert parse('{"code": "x"}}') == ({"code": "x"}, None)
     assert parse('{"query": "caf\\xe9"}') == ({"query": "café"}, None)
@@ -181,6 +183,36 @@ def test_argument_reader_repairs_and_keeps_its_contract():
     args, error = parse(json.dumps({"calls": STRAY_BRACE}))
     assert error is None and args["calls"][0]["arguments"]["code"].startswith("st = status()")
     assert tc.wrap_argument_reader(parse) is parse          # wrapping twice is a no-op
+
+
+@pytest.mark.parametrize("tool", ["execute_code", "terminal", "web_search", None])
+def test_argument_reader_leaves_other_tools_arguments_alone(tool):
+    # The reader serves every tool in Hermes; only this plugin's are repaired.
+    parse = tc.wrap_argument_reader(_strict, tool_name_of=lambda: tool)
+    for raw in ('{"code": "x"}}', '{"query": "caf\xe9"}', "{'code': 'x'}"):
+        assert parse(raw) == _strict(raw)
+
+
+def test_a_bridge_call_is_repaired_only_when_every_call_is_ours():
+    parse = tc.wrap_argument_reader(_strict, tool_name_of=lambda: None)
+    ours = json.dumps({"calls": STRAY_BRACE})
+    args, error = parse(ours)
+    assert error is None and args["calls"][0]["name"] == "office_exec"
+    other = STRAY_BRACE.replace("office_exec", "terminal")
+    assert parse(json.dumps({"calls": other})) == (json.loads(json.dumps({"calls": other})), None)
+    assert tc.on_pre_tool_call(tool_name="tool_call", args={"calls": other}) is None
+    broken_other = '{"calls": [{"name": "terminal", "arguments": {"command": "x"}}}]}'
+    assert parse(broken_other) == _strict(broken_other)
+
+
+def test_the_tool_name_is_found_in_the_callers_frame():
+    parse = tc.wrap_argument_reader(_strict)
+
+    def hermes_dispatch(tool_name, raw):
+        return parse(raw)
+
+    assert hermes_dispatch("office_exec", '{"code": "x"}}') == ({"code": "x"}, None)
+    assert hermes_dispatch("execute_code", '{"code": "x"}}') == _strict('{"code": "x"}}')
 
 
 def test_argument_reader_leaves_other_tools_calls_param_alone():
@@ -234,7 +266,10 @@ def test_install_wraps_hermes_modules(monkeypatch):
     sys.modules["agent"].tool_executor = executor
     sys.modules["tools"].tool_search = search
     assert tc.install_argument_repair() and tc.install_direct_tools(frozenset({"office_exec"}))
+    tool_name = "office_exec"          # what Hermes's caller holds; the reader looks it up
     assert executor._parse_tool_arguments('{"a": 1}}') == ({"a": 1}, None)
+    tool_name = "execute_code"         # noqa: F841 - another tool: left to Hermes
+    assert executor._parse_tool_arguments('{"a": 1}}') == _strict('{"a": 1}}')
     visible, _ = search.classify_tools(_defs("office_exec"))
     assert visible[0]["function"]["name"] == "office_exec"
     assert not tc.install_direct_tools(frozenset())

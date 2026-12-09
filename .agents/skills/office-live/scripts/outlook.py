@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Classic Outlook over COM: mail, calendar and contacts — compose, never send.
 
 The approval model is the Outlook window itself. Everything here can READ the
@@ -16,9 +18,10 @@ Two layers enforce it:
 * office.refuse() blocks reaching Outlook WITHOUT the wrapper
   (`Dispatch("Outlook.Application")`, `get_app("outlook")`) and any `.Send(`.
 
-The wrapper is a guard against mistakes, not a sandbox: determined code can
-always find a raw COM object. It exists so that the natural thing to type is
-also the safe thing.
+Both are a guard rail against accidental mistakes, not a security boundary:
+the snippet is ordinary Python, and code written to get around them can always
+find a raw COM object. They exist so that the natural thing to type is also the
+safe thing.
 
 Only classic Outlook (OUTLOOK.EXE) has a COM interface. The new Outlook
 (olk.exe) has none, and nothing here can work with it.
@@ -91,6 +94,12 @@ _REFUSED_BECAUSE = {
 # Property sets that change an EXISTING item immediately, without a Save.
 BLOCKED_SETS = {"UnRead", "FlagRequest", "FlagStatus", "Categories"}
 
+# COM matches member names without regard to case under dynamic dispatch, so
+# `m.send()` reaches Send: the guard compares lowercase names.
+_BLOCKED_LOW = {n.lower(): n for n in BLOCKED_CALLS}
+_WORD_BLOCKED_LOW = {n.lower(): n for n in WORD_BLOCKED_CALLS}
+_BLOCKED_SETS_LOW = {n.lower() for n in BLOCKED_SETS}
+
 _BLOCK_HINT = ("compose the item and call .Display() — the user reviews it in "
                "Outlook and presses Send or Save themselves. Nothing is sent, "
                "saved, moved or deleted from here.")
@@ -146,26 +155,29 @@ class _Guarded:
         return word
 
     def __getattr__(self, name):
-        if name in BLOCKED_CALLS or name in WORD_BLOCKED_CALLS:
+        low = name.lower()
+        if low in _BLOCKED_LOW or low in _WORD_BLOCKED_LOW:
             word = self._is_word()
-            if name in (WORD_BLOCKED_CALLS if word else BLOCKED_CALLS):
+            blocked = _WORD_BLOCKED_LOW if word else _BLOCKED_LOW
+            if low in blocked:
+                name = blocked[low]
                 if name in _REFUSED_BECAUSE:
                     raise OfficeError(*_REFUSED_BECAUSE[name])
                 raise OfficeError(
                     f"refused: {'the editor' if word else 'Outlook'} .{name}() "
                     "is the user's call", _BLOCK_HINT)
         target = object.__getattribute__(self, "_o")
-        if name == "Add" and "folders" in type(target).__name__.lower():
+        if low == "add" and "folders" in type(target).__name__.lower():
             raise OfficeError("refused: creating a mail folder changes the "
                               "user's mailbox", _BLOCK_HINT)
         return _wrap(getattr(target, name))
 
     def __setattr__(self, name, value):
-        if name == "TrackRevisions" and self._is_word():
+        if name.lower() == "trackrevisions" and self._is_word():
             raise OfficeError("refused: Track Changes in a mail editor",
                               "a mail is reviewed before Send, not through revisions; "
                               "edit it with insert_content / replace_all")
-        if name in BLOCKED_SETS:
+        if name.lower() in _BLOCKED_SETS_LOW:
             raise OfficeError(f"refused: setting {name} changes the user's "
                               "mailbox immediately", _BLOCK_HINT)
         setattr(object.__getattribute__(self, "_o"), name, _unwrap(value))
@@ -284,7 +296,7 @@ def attach_outlook():
 
 def folder(name="inbox"):
     """A default folder by name ("inbox", "sent", "drafts", "calendar",
-    "contacts", ...) or a path under the default store, e.g. "Inbox/Projektek"."""
+    "contacts", ...) or a path under the default store, e.g. "Inbox/Projects"."""
     return _Guarded(_raw_folder(name))
 
 
@@ -833,7 +845,7 @@ def new_appointment(subject, start, end=None, minutes=60, location=None,
     if room_row and not location and not any(
             x and x.lower() in shown for x in (room_row["name"], room_row.get("email"))):
         # Outlook writes an invited room into Location itself; setting it as
-        # well showed the room twice ("Aspen; Aspen"), so only fill a gap.
+        # well showed the room twice ("Room 2; Room 2"), so only fill a gap.
         raw.Location = "; ".join(x for x in (raw.Location, room_row["name"]) if x)
     # Teams first: the add-in rewrites the whole body when it adds the join
     # block, which dropped a link written before it and turned the mark into

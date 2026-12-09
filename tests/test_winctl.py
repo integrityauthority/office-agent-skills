@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """desktop-live's winctl.py: the arithmetic and parsing, without touching the desktop."""
 import sys
 from pathlib import Path
@@ -163,3 +165,113 @@ def test_back_and_real_are_on_the_command_line():
     assert p.parse_args(["click", "123", "--name", "x", "--real"]).real
     assert p.parse_args(["scroll", "123", "--down", "2", "--real"]).real
     assert winctl.uia.fold("Vissza (Alt+Bal nyíl)").startswith(winctl.BACK_NAMES)
+
+
+# ── The Send guard: never press Send in a desktop mail client ───────────────
+
+@pytest.mark.parametrize("name, automation_id", [
+    ("Send", ""), ("send", ""), ("&Send", ""), ("Send (Ctrl+Enter)", ""), ("Send now", ""),
+    ("Küldés", ""), ("kuldes", ""), ("Senden", ""), ("Envoyer", ""), ("Odeslat", ""),
+    ("", "button-send"), ("", "SendButton"), ("Button", "send"),
+])
+def test_send_controls_are_recognised(name, automation_id):
+    assert winctl.is_send_control(name, automation_id)
+
+
+@pytest.mark.parametrize("name, automation_id", [
+    ("Sender", ""), ("Send/Receive All Folders", ""), ("Sent Items", ""), ("Reply", ""),
+    ("Attach file", ""), ("To", "sender-field"), ("Save", "SaveButton"),
+])
+def test_other_controls_are_not_send(name, automation_id):
+    assert not winctl.is_send_control(name, automation_id)
+
+
+def test_mail_apps_and_send_shortcuts():
+    for exe in ("OUTLOOK.EXE", "olk.exe", "thunderbird.exe"):
+        assert winctl.is_mail_app(exe)
+    assert not winctl.is_mail_app("msedge.exe") and not winctl.is_mail_app("")
+    assert winctl.is_send_shortcut(winctl.parse_keys("alt+s"))
+    assert winctl.is_send_shortcut(winctl.parse_keys("ctrl+enter"))
+    assert not winctl.is_send_shortcut(winctl.parse_keys("ctrl+s"))
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    """A stand-in desktop: one window of the given app; every action that
+    would touch the real desktop is recorded instead of done."""
+    class Desk:
+        app = "OUTLOOK.EXE"
+        target_name = "Send"
+        at_point = ("Send", "")
+        acted = []
+
+    class Element:
+        automation_id = ""
+
+    class Automation:
+        def element_at(self, x, y):
+            el = Element()
+            el.name, el.automation_id = Desk.at_point
+            return el
+
+    def act(*args, **kwargs):
+        Desk.acted.append("background")
+        return "invoke"
+
+    def ready(*args, **kwargs):
+        Desk.acted.append("foreground")
+        raise AssertionError("the window must not be brought forward")
+
+    Desk.acted = []
+    monkeypatch.setattr(winctl, "resolve", lambda window, app=None: 42)
+    monkeypatch.setattr(winctl, "_pid", lambda hwnd: 7)
+    monkeypatch.setattr(winctl, "_exe", lambda pid: Desk.app)
+    monkeypatch.setattr(winctl, "_text", lambda hwnd: "Untitled - Message (HTML)")
+    monkeypatch.setattr(winctl, "_target", lambda a, hwnd: (
+        (10, 10), {"target": {"role": "button", "name": Desk.target_name}}, Element()))
+    monkeypatch.setattr(winctl, "automation", lambda: Automation())
+    monkeypatch.setattr(winctl, "background_act", act)
+    monkeypatch.setattr(winctl, "_ready", ready)
+    monkeypatch.setattr(winctl, "press", lambda keys: Desk.acted.append("keys"))
+    monkeypatch.setattr(winctl.user32, "GetForegroundWindow", lambda: 0)
+    return Desk
+
+
+def run(*argv):
+    args = winctl.build_parser().parse_args(list(argv))
+    return args.fn(args)
+
+
+@pytest.mark.parametrize("name", ["Send", "Küldés"])
+def test_click_by_name_refuses_send_in_outlook(desktop, name):
+    desktop.target_name = name
+    out = run("click", "42", "--name", name)
+    assert out["ok"] is False and "never sends mail" in out["error"]
+    assert "not a security boundary" in out["guard"]
+    assert desktop.acted == []
+
+
+@pytest.mark.parametrize("app", ["olk.exe", "thunderbird.exe"])
+def test_real_mouse_click_on_send_is_refused_too(desktop, app):
+    desktop.app = app
+    out = run("click", "42", "--name", "Send", "--real")
+    assert out["ok"] is False and desktop.acted == []
+
+
+def test_click_by_position_on_send_is_refused(desktop):
+    desktop.at_point = ("", "button-send")
+    out = run("click", "42", "--at", "100,200")
+    assert out["ok"] is False and desktop.acted == []
+
+
+def test_send_shortcut_is_refused_in_a_mail_client(desktop):
+    out = run("key", "42", "alt+s")
+    assert out["ok"] is False and "never sends mail" in out["error"] and desktop.acted == []
+
+
+def test_other_buttons_and_other_apps_are_clicked(desktop):
+    desktop.target_name = "Attach file"
+    assert run("click", "42", "--name", "Attach file")["ok"] and desktop.acted == ["background"]
+    desktop.acted.clear()
+    desktop.app, desktop.target_name = "msedge.exe", "Send"     # web mail is out of scope
+    assert run("click", "42", "--name", "Send")["ok"] and desktop.acted == ["background"]

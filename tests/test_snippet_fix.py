@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """snippet_fix: certain mistakes are corrected before the snippet runs, the
 rest get a runnable sample; office.Pair answers as the document."""
 import sys

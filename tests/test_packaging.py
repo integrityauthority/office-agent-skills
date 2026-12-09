@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Every plugin directory is one skill packaged for every platform at once:
 Hermes (plugin.yaml + __init__.py), Agent Plugins 1.0 (plugin.json), Claude
 Code (.claude-plugin/plugin.json), plus the marketplace at the root. These

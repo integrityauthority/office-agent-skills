@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """msgfile.py: the Outlook .msg reader, on messages built by msgbuilder."""
 import datetime as dt
 

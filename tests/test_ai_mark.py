@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """ai_mark against fake Office objects: what gets marked after an office_exec
 call, what is left alone, and that it stays off unless switched on. The same
 paths were checked once against live Word, PowerPoint, Excel and Outlook."""

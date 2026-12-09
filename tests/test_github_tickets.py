@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """github-tickets without the network: value parsing, planning, the plan/apply
 contract, and the Excel round trip. A fake client stands in for GitHub."""
 from __future__ import annotations
@@ -232,6 +234,33 @@ def test_excel_round_trip(tmp_path):
     assert gx.read_edits(str(path)).new_tickets == []
 
 
+@pytest.mark.parametrize("title", ['=HYPERLINK("https://evil.example/","x")', "+1+1", "-2+3", "@SUM(A1)",
+                                   "\tTab first", "\rCR first"])
+def test_export_writes_formula_like_titles_as_text(tmp_path, title):
+    openpyxl = pytest.importorskip("openpyxl")
+    path = tmp_path / "tickets.xlsx"
+    gx.write_workbook(str(path), [make_ticket(title=title)], make_project(), "acme", "is:open")
+    wb = openpyxl.load_workbook(path)
+    for sheet in ("Tickets", "_original"):
+        ws = wb[sheet]
+        cell = ws.cell(row=2, column=[c.value for c in ws[1]].index("Title") + 1)
+        # _original keeps the trimmed value the round trip compares against; XML reads CR as LF.
+        expected = title.replace("\r", "\n") if sheet == "Tickets" else title.strip()
+        assert cell.data_type == "s" and cell.value == expected
+        if sheet == "Tickets":
+            assert cell.quotePrefix
+    # Read back unchanged: the title is not reported as an edit.
+    assert gx.read_edits(str(path)).edited == []
+
+
+def test_ordinary_titles_keep_their_style(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    path = tmp_path / "tickets.xlsx"
+    gx.write_workbook(str(path), [make_ticket(title="Plain title")], make_project(), "acme", "is:open")
+    ws = openpyxl.load_workbook(path)["Tickets"]
+    assert not ws.cell(row=2, column=[c.value for c in ws[1]].index("Title") + 1).quotePrefix
+
+
 # --------------------------------------------------------------------------- board scope, where, summary, delete
 
 def _item(content: Optional[Dict[str, Any]], values: List[Dict[str, Any]], archived: bool = False) -> Dict[str, Any]:
@@ -350,7 +379,11 @@ def test_deleting_a_project_is_a_plan_that_names_it():
     assert summary["delete_projects"][0]["title"] == "Old board" and "id" not in summary["delete_projects"][0]
     assert "cannot be undone" in summary["next"] and "4 item(s)" in summary["warnings"][0]
     assert not any("deleteProjectV2" in str(c) for c in client.calls)
-    result = gt.apply_plan(summary["plan_id"], client)
+    # Applying a deletion needs confirm_delete as well; without it the plan is kept.
+    with pytest.raises(gt.ConfigError, match="confirm_delete"):
+        gt.apply_plan(summary["plan_id"], client)
+    assert not any("deleteProjectV2" in str(c) for c in client.calls)
+    result = gt.apply_plan(summary["plan_id"], client, confirm_delete=True)
     assert result["deleted_projects"] == ["#9 Old board"]
     assert any(c[2] == {"p": "PVT_9"} for c in client.calls)
     with pytest.raises(gt.ConfigError, match="No project #5"):

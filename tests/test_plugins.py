@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """The Hermes plugins: registration, the dispatcher contract, and catalogue
 descriptions. office-connector needs Windows and Office and is checked
 statically only."""

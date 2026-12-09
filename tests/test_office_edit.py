@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """edit.py (insert_content, remove_content, edit_table) without Office: how
 content and places are read, and the guard and hint fixes that came with it.
 The COM side is tested live (Word, Excel, PowerPoint, an Outlook draft)."""
@@ -39,7 +41,8 @@ def test_nothing_to_insert_says_what_to_give():
     assert "table=" in err.value.hint
 
 
-def test_cells_read_as_hungarian_numbers():
+def test_cells_read_as_hungarian_numbers(monkeypatch):
+    monkeypatch.setattr(edit, "_SEPARATORS", (",", "\u00a0"))   # a Hungarian user
     assert edit._cell(6788333139) == "6 788 333 139"
     assert edit._cell(2021) == "2021" and edit._cell(9144).replace(" ", " ") == "9 144"
     assert edit._cell(2.4) == "2,4" and edit._cell(-3.5) == "-3,5"
@@ -165,3 +168,9 @@ def test_the_readback_of_a_mail_insert_reads_no_revisions():
         def Range(self, a, b):
             return _Exploding()
     assert "Összefoglaltam" in edit._around(Doc(), 0, 5, mail=True)
+
+
+def test_cell_follows_the_users_number_format(monkeypatch):
+    monkeypatch.setattr(edit, "_SEPARATORS", (".", ","))       # an English user
+    assert edit._cell(12345.67) == "12,345.67" and edit._cell(25276) == "25,276"
+    assert edit._cell(2021) == "2021"

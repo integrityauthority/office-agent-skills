@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """office.py's command line, the way an agent without the Hermes plugin runs
 it: through a pipe, which on Windows defaults to cp1252."""
 import io

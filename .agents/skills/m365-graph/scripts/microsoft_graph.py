@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Search and read Microsoft 365 content with the signed-in user's own rights.
 
 Mail, calendar, OneDrive, SharePoint and Teams chats over Microsoft Graph,
@@ -13,12 +15,18 @@ failure — same contract as office.py:
 
 Design notes for whoever maintains this:
 
+* An app registration of your own is REQUIRED (MSGRAPH_CLIENT_ID, and
+  MSGRAPH_TENANT_ID for a single-tenant app). There is no borrowed default
+  client: it would inherit whatever that app was consented to in the tenant.
 * Reads are open, writes are CLOSED AT THE TRANSPORT. `graph()` refuses any
-  non-GET call unless the caller names a write area AND the path matches that
-  area's pattern AND the token actually holds the scope. A skill that only
-  searches cannot send mail even if the model decides to try, because the
-  refusal happens below the model, not in prose. `POST /search/query` is
-  whitelisted — it is the search API, it changes nothing.
+  non-GET call unless the USER enabled the write area in MSGRAPH_ALLOW_WRITE
+  AND the caller names that area AND the decoded path matches the area's
+  pattern AND the token actually holds the scope. The model can state an
+  intent (`allow_write=`) but cannot grant itself the permission. Paths with
+  dot segments or encoded slashes are refused outright, so a path cannot
+  pass the check as one resource and reach the server as another.
+  `POST /search/query` is whitelisted — it is the search API, it changes
+  nothing.
 * Scopes are granted INCREMENTALLY and remembered. Requesting the full read
   set on every silent call would fail for anyone who consented to a subset,
   so `login` records what consent actually returned and later calls ask for
@@ -34,8 +42,10 @@ Design notes for whoever maintains this:
   in a model's context and one that does not.
 * A drive `/children` listing is compacted the same way: `count`, `folders`
   and `files`. Word and Excel bytes from `/content` become text here, as PDFs do.
-* The token cache is encrypted with Windows DPAPI, so the file is useless to
-  any other account on the machine. It is not a secret store; it is a cache.
+* The token cache is OS-encrypted when the optional msal-extensions package
+  is installed (DPAPI, macOS Keychain, libsecret). Without it: DPAPI on
+  Windows when pywin32 is present, otherwise a plaintext file readable by the
+  current user only (0600), with a warning on stderr.
 """
 
 from __future__ import annotations
@@ -50,20 +60,41 @@ import sys
 GRAPH = "https://graph.microsoft.com/v1.0"
 AUTHORITY = "https://login.microsoftonline.com/organizations"
 
-# Microsoft's own "Graph Command Line Tools" public client — the app id the
-# official Connect-MgGraph uses. It is registered in practically every tenant
-# with an http://localhost redirect, which is why interactive sign-in works
-# here with no app registration of your own.
+# There is deliberately NO default client id. Borrowing someone else's public
+# client (for example Microsoft's own Graph command line tools app) would
+# inherit every permission already consented to that app in the tenant, Mail.Send
+# included, and the sign-in log would name the wrong application. Each install
+# registers its own public-client app and sets MSGRAPH_CLIENT_ID.
 #
-# The trade-off is the audit trail: Entra sign-in logs will name that app, not
-# Hermes. For anything beyond trying this out, register your own app (two
-# minutes, no admin rights in a default tenant) and set MSGRAPH_CLIENT_ID.
-DEFAULT_CLIENT_ID = "14d82eec-204b-4c2f-b7e8-296a70dab67e"
+# TEMPORARY, opt-in only: MSGRAPH_CLIENT_ID=graph-cli signs in as Microsoft's
+# Graph command line tools app, with the drawbacks above, for installs that
+# have no registration of their own yet. Nothing selects it by default, and
+# `status` warns while it is in use. It will be removed in a later version.
+CLIENT_ID_ENV = "MSGRAPH_CLIENT_ID"
+GRAPH_CLI_SWITCH = "graph-cli"
+GRAPH_CLI_CLIENT_ID = "14d82eec-204b-4c2f-b7e8-296a70dab67e"
+GRAPH_CLI_WARNING = (
+    f"{CLIENT_ID_ENV}={GRAPH_CLI_SWITCH} borrows Microsoft's Graph command line "
+    "tools app (temporary): it inherits every permission the tenant already "
+    "consented to that app, and the sign-in log names that app. Register an "
+    "app of your own and set its id instead.")
+TENANT_ID_ENV = "MSGRAPH_TENANT_ID"
+# Comma list of WRITE_AREAS the USER enabled. Empty (the default) = read-only.
+ALLOW_WRITE_ENV = "MSGRAPH_ALLOW_WRITE"
 
 RUNTIME_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
                            "m365-graph")
 CACHE_PATH = os.path.join(RUNTIME_DIR, "token-cache.bin")
+# The msal-extensions cache, when that optional package is installed. Its own
+# file: the format differs from ours.
+EXT_CACHE_PATH = os.path.join(RUNTIME_DIR, "token-cache.msal-extensions.bin")
 STATE_PATH = os.path.join(RUNTIME_DIR, "state.json")
+# Where /content downloads are kept (unchanged location, so existing agent
+# configurations that read from it keep working). Bounded by _prune_downloads.
+DOWNLOAD_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
+                            "hermes", "cache", "m365")
+_DOWNLOAD_KEEP_FILES = 50
+_DOWNLOAD_KEEP_BYTES = 200 * 1024 * 1024
 
 # Read scopes a normal user can consent to themselves in a default tenant.
 # Deliberately excludes anything that always needs an administrator — notably
@@ -121,7 +152,7 @@ AAD_HINTS = {
                     "search (ChannelMessage.Read.All) always needs an admin."),
     "AADSTS700016": ("the application is not present in this tenant",
                      "Set MSGRAPH_CLIENT_ID to an app registered in your own "
-                     "tenant, or ask for the default client to be enabled."),
+                     "tenant, and MSGRAPH_TENANT_ID to that tenant's id."),
     "AADSTS50194": ("the app is registered single-tenant, but sign-in went to "
                     "the shared /organizations endpoint",
                     "Set MSGRAPH_TENANT_ID to the Directory (tenant) ID from "
@@ -151,9 +182,9 @@ class GraphError(RuntimeError):
 def _utf8_stdout():
     """Force UTF-8 on stdout.
 
-    Python on Windows writes stdout in the console codepage, which is cp852
-    here: an em-dash in a hint comes out as '?', and an accented letter in a
-    document title raises UnicodeEncodeError mid-print, so the caller gets
+    Python on Windows writes stdout in the console codepage (often a legacy
+    one such as cp1252): an em-dash in a hint comes out as '?', and an
+    accented letter in a document title raises UnicodeEncodeError mid-print, so the caller gets
     half a JSON object and a traceback.
     """
     try:
@@ -184,47 +215,144 @@ def _msal():
     except ImportError:
         raise GraphError(
             "the msal package is not installed",
-            "Install it into the interpreter Hermes uses: "
-            "'<hermes venv>\\Scripts\\python.exe -m pip install msal', or "
-            "re-run the installer which does it for you.")
+            "Install it into the Python your agent runs this with: "
+            "'python -m pip install msal requests'.")
+
+
+def registration_guide():
+    """How to create the app registration this module needs. One paragraph,
+    shown whenever MSGRAPH_CLIENT_ID is missing."""
+    writes = sorted({scope for _, scope in WRITE_AREAS.values()})
+    return (
+        "Register your own app in Microsoft Entra ID (portal.azure.com -> "
+        "Microsoft Entra ID -> App registrations -> New registration): "
+        "supported account types 'this organizational directory only'; "
+        "Authentication -> Add a platform -> 'Mobile and desktop applications' "
+        "with redirect URI http://localhost; 'Allow public client flows' = Yes "
+        "(no client secret). API permissions -> Microsoft Graph -> Delegated, "
+        f"only: {', '.join(READ_SCOPES)}. Add {', '.join(writes)} only if you "
+        f"will enable a write area with {ALLOW_WRITE_ENV}. Then set "
+        f"{CLIENT_ID_ENV} to the Application (client) ID and {TENANT_ID_ENV} "
+        "to the Directory (tenant) ID from the app's Overview page.")
+
+
+def _configured_client_id():
+    return os.environ.get(CLIENT_ID_ENV, "").strip()
+
+
+def using_graph_cli():
+    """True while the temporary graph-cli switch is on."""
+    return _configured_client_id().lower() == GRAPH_CLI_SWITCH
 
 
 def client_id():
-    return os.environ.get("MSGRAPH_CLIENT_ID", "").strip() or DEFAULT_CLIENT_ID
+    """The app registration to sign in with. Required, no default; the
+    graph-cli switch is the only, temporary, opt-in exception."""
+    cid = _configured_client_id()
+    if not cid:
+        raise GraphError(f"{CLIENT_ID_ENV} is not set: Microsoft Graph needs "
+                         "an app registration of your own",
+                         registration_guide())
+    if cid.lower() == GRAPH_CLI_SWITCH:
+        return GRAPH_CLI_CLIENT_ID
+    return cid
 
 
 def authority():
     """Where to sign in. Tenant-specific when MSGRAPH_TENANT_ID is set.
 
-    /organizations works for the borrowed multi-tenant CLI client, but NOT for
-    an app registered as single-tenant ("accounts in this organizational
-    directory only") — Entra refuses that with AADSTS50194. Single-tenant is
-    exactly what to ask your IT team for, so the tenant id has to travel with the client
-    id; setting only MSGRAPH_CLIENT_ID would fail at the first sign-in.
+    /organizations works for a multi-tenant app, but NOT for an app registered
+    as single-tenant ("accounts in this organizational directory only") —
+    Entra refuses that with AADSTS50194. Single-tenant is the recommended
+    registration, so the tenant id should travel with the client id.
     """
-    tenant = os.environ.get("MSGRAPH_TENANT_ID", "").strip()
+    tenant = os.environ.get(TENANT_ID_ENV, "").strip()
     return f"https://login.microsoftonline.com/{tenant}" if tenant else AUTHORITY
 
 
+def _write_private(path, data):
+    """Write bytes readable by the current user only (0600 on POSIX).
+
+    os.open's mode applies only when the file is created, so an existing file
+    is chmod-ed as well. On Windows the mode bits mean little; the file lives
+    in the user's own %LOCALAPPDATA%, which other users cannot read.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
 def _dpapi(data, unprotect=False):
-    """Encrypt/decrypt with the current Windows user's DPAPI key."""
+    """Encrypt/decrypt with the current Windows user's DPAPI key.
+
+    Returns (bytes, encrypted?). Without pywin32 (or off Windows) the data
+    passes through unchanged and encrypted? is False.
+    """
     try:
         import win32crypt
     except ImportError:
-        return data                     # no pywin32: cache stays plaintext
+        return data, False
     if unprotect:
-        return win32crypt.CryptUnprotectData(data, None, None, None, 0)[1]
-    return win32crypt.CryptProtectData(data, "hermes m365 token cache",
-                                       None, None, None, 0)
+        return win32crypt.CryptUnprotectData(data, None, None, None, 0)[1], True
+    return win32crypt.CryptProtectData(data, "m365-graph token cache",
+                                       None, None, None, 0), True
+
+
+_plaintext_warned = False
+
+
+def _warn_plaintext_cache():
+    """Once per process, on stderr (stdout carries the JSON answer)."""
+    global _plaintext_warned
+    if _plaintext_warned or sys.platform == "win32":
+        return
+    _plaintext_warned = True
+    print(f"warning: the Microsoft Graph token cache at {CACHE_PATH} is stored "
+          "unencrypted (readable by this user only). Install msal-extensions "
+          "for an OS-encrypted cache (Keychain, libsecret).", file=sys.stderr)
+
+
+def _persisted_cache():
+    """An OS-encrypted cache from msal-extensions, or None when unavailable.
+
+    msal-extensions is optional: it picks DPAPI on Windows, the Keychain on
+    macOS and libsecret on Linux. It raises when the platform store is missing
+    (no libsecret, no D-Bus session), and then we fall back to our own file.
+    """
+    try:
+        import msal_extensions
+    except ImportError:
+        return None
+    try:
+        persistence = msal_extensions.build_encrypted_persistence(EXT_CACHE_PATH)
+        return msal_extensions.PersistedTokenCache(persistence)
+    except Exception:
+        return None
 
 
 def _load_cache():
+    persisted = _persisted_cache()
+    if persisted is not None:
+        # It reads and writes the store itself on every change.
+        persisted._m365_persisted = True
+        return persisted
     msal = _msal()
     cache = msal.SerializableTokenCache()
     if os.path.exists(CACHE_PATH):
         try:
+            # Tighten a cache an older version wrote with default permissions.
+            os.chmod(CACHE_PATH, 0o600)
+        except OSError:
+            pass
+        try:
             with open(CACHE_PATH, "rb") as fh:
-                cache.deserialize(_dpapi(fh.read(), unprotect=True).decode("utf-8"))
+                cache.deserialize(_dpapi(fh.read(), unprotect=True)[0].decode("utf-8"))
         except Exception:
             # A cache from another user, another machine, or a rotated DPAPI
             # key is unreadable, not corrupt-and-fatal: sign in again.
@@ -233,12 +361,12 @@ def _load_cache():
 
 
 def _save_cache(cache):
-    if not cache.has_state_changed:
+    if getattr(cache, "_m365_persisted", False) or not cache.has_state_changed:
         return
-    os.makedirs(RUNTIME_DIR, exist_ok=True)
-    blob = _dpapi(cache.serialize().encode("utf-8"))
-    with open(CACHE_PATH, "wb") as fh:
-        fh.write(blob)
+    blob, encrypted = _dpapi(cache.serialize().encode("utf-8"))
+    if not encrypted:
+        _warn_plaintext_cache()
+    _write_private(CACHE_PATH, blob)
 
 
 def _state():
@@ -252,9 +380,9 @@ def _state():
 def _save_state(**kw):
     st = _state()
     st.update(kw)
-    os.makedirs(RUNTIME_DIR, exist_ok=True)
-    with open(STATE_PATH, "w", encoding="utf-8") as fh:
-        json.dump(st, fh, ensure_ascii=False, indent=2)
+    # Account name and scopes: not a secret, but nobody else's business.
+    _write_private(STATE_PATH, json.dumps(st, ensure_ascii=False, indent=2)
+                   .encode("utf-8"))
 
 
 def granted_scopes():
@@ -529,6 +657,32 @@ def _read_xlsx(data, limit):
     return text[:limit], " ".join(notes)
 
 
+def _prune_downloads(keep=None):
+    """Delete the oldest downloads beyond _DOWNLOAD_KEEP_FILES files or
+    _DOWNLOAD_KEEP_BYTES bytes. The file just written (`keep`) always stays."""
+    try:
+        entries = []
+        for name in os.listdir(DOWNLOAD_DIR):
+            full = os.path.join(DOWNLOAD_DIR, name)
+            if os.path.isfile(full):
+                st = os.stat(full)
+                entries.append((st.st_mtime, st.st_size, full))
+    except OSError:
+        return
+    entries.sort(reverse=True)                 # newest first
+    count = total = 0
+    for _, size, full in entries:
+        count += 1
+        total += size
+        if full == keep:
+            continue
+        if count > _DOWNLOAD_KEEP_FILES or total > _DOWNLOAD_KEEP_BYTES:
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+
+
 def _download_drive_content(path, timeout, ocr="auto"):
     """GET a drive item's /content.
 
@@ -572,12 +726,11 @@ def _download_drive_content(path, timeout, ocr="auto"):
     item = re.sub(r"[^A-Za-z0-9._-]", "_", item)[:80] or "file"
     kind = _office_kind(data, content_type)
     ext = {"pdf": ".pdf", "docx": ".docx", "xlsx": ".xlsx", "ole": ".ole"}.get(kind, "")
-    folder = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
-                          "hermes", "cache", "m365")
-    os.makedirs(folder, exist_ok=True)
-    saved = os.path.join(folder, item + ext)
-    with open(saved, "wb") as fh:
-        fh.write(data)
+    saved = os.path.join(DOWNLOAD_DIR, item + ext)
+    # The user's own documents: readable by them only, and the folder is
+    # pruned so it does not grow without bound.
+    _write_private(saved, data)
+    _prune_downloads(keep=saved)
 
     text = ""
     source = ""
@@ -630,6 +783,92 @@ def _download_drive_content(path, timeout, ocr="auto"):
     return result
 
 
+def enabled_write_areas():
+    """The write areas the USER turned on in MSGRAPH_ALLOW_WRITE.
+
+    Default empty: read-only. Names that are not in WRITE_AREAS are ignored,
+    so a typo enables nothing rather than something unexpected.
+    """
+    raw = os.environ.get(ALLOW_WRITE_ENV, "")
+    names = {part.strip().lower() for part in raw.split(",")}
+    return {name for name in names if name in WRITE_AREAS}
+
+
+_ENCODED_SEPARATOR = re.compile(r"%(2f|5c)", re.I)
+
+
+def _checked_path(path):
+    """The path portion of `path`, percent-decoded, for the gates to match on.
+
+    Refuses outright what would let the server resolve a different path than
+    the one the write gate checked: dot segments ('.' or '..', raw or
+    percent-encoded in any case, double-encoded too), encoded slashes or
+    backslashes (%2f, %5c), raw backslashes, and control characters. No
+    legitimate Graph path needs any of these.
+    """
+    from urllib.parse import unquote
+
+    def refuse(why):
+        raise GraphError(
+            f"refused: the path {path[:200]!r} {why}",
+            "Address the resource directly, without '.', '..', encoded "
+            "slashes or backslashes. Use ids from a previous answer.")
+
+    # The query string and fragment never take part in routing.
+    raw = re.split(r"[?#]", path, maxsplit=1)[0]
+    level = raw
+    # Decode until stable, so %252e%252e (double-encoded) is seen as '..'.
+    for _ in range(5):
+        if _ENCODED_SEPARATOR.search(level):
+            refuse("contains an encoded slash or backslash")
+        decoded = unquote(level)
+        if decoded == level:
+            break
+        level = decoded
+    else:
+        refuse("is encoded too many times")
+    if "\\" in level:
+        refuse("contains a backslash")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in level):
+        refuse("contains a control character")
+    if any(segment in (".", "..") for segment in level.split("/")):
+        refuse("contains a '.' or '..' segment")
+    return level
+
+
+# Retry-After can be large (or hostile). Never sleep longer than this.
+_RETRY_AFTER_CAP = 60.0
+
+
+def _retry_after(value, default):
+    """Seconds to wait from a Retry-After header, capped.
+
+    The header is either delta-seconds ("120") or an HTTP-date
+    ("Wed, 21 Oct 2026 07:28:00 GMT"). Anything unparseable falls back to
+    `default`; a date in the past means no wait.
+    """
+    import email.utils
+
+    seconds = default
+    text = (value or "").strip()
+    if text:
+        try:
+            seconds = float(text)
+        except ValueError:
+            try:
+                when = email.utils.parsedate_to_datetime(text)
+            except (TypeError, ValueError, IndexError):
+                when = None
+            if when is not None:
+                if when.tzinfo is None:          # HTTP-dates are always GMT
+                    when = when.replace(tzinfo=_dt.timezone.utc)
+                now = _dt.datetime.now(_dt.timezone.utc)
+                seconds = (when - now).total_seconds()
+    if seconds != seconds:                       # NaN from float("nan")
+        seconds = default
+    return max(0.0, min(float(seconds), _RETRY_AFTER_CAP))
+
+
 def graph(method, path, *, params=None, body=None, allow_write=None,
           headers=None, timeout=60, all_pages=False, page_cap=10, ocr="auto"):
     """Call Microsoft Graph. Reads are open; writes must be named explicitly.
@@ -648,6 +887,9 @@ def graph(method, path, *, params=None, body=None, allow_write=None,
 
     method = method.upper()
     path = "/" + (path or "").lstrip("/")
+    # Every gate below matches on the DECODED path, and tricks that would let
+    # the server resolve a different path than the one checked are refused.
+    checked = _checked_path(path)
     need = None
     if method == "GET" and path == "/":
         raise GraphError(
@@ -666,7 +908,7 @@ def graph(method, path, *, params=None, body=None, allow_write=None,
         return _download_drive_content(path, timeout, ocr=ocr)
 
     if method != "GET":
-        if path == "/$batch":
+        if checked == "/$batch":
             inner = ((body or {}).get("requests") or [])
             bad = [r.get("method", "?") for r in inner
                    if str(r.get("method", "")).upper() != "GET"]
@@ -675,20 +917,31 @@ def graph(method, path, *, params=None, body=None, allow_write=None,
                     f"refused: $batch may only carry GET sub-requests (found {bad})",
                     "Batching is for fanning out reads. Send writes one by "
                     "one through the area they belong to.")
-        elif method == "POST" and any(p.match(path) for p in SAFE_POSTS):
+        elif method == "POST" and any(p.match(checked) for p in SAFE_POSTS):
             pass
         elif allow_write is None:
             raise GraphError(
                 f"refused: {method} {path} is a write and no area was allowed",
                 "This helper is read-only unless the caller passes "
-                f"allow_write=<area>, one of {sorted(WRITE_AREAS)}. Tell the "
-                "user what you intend to change and let them confirm first.")
+                f"allow_write=<area>, one of {sorted(WRITE_AREAS)}, and the "
+                f"user enabled that area in {ALLOW_WRITE_ENV}. Tell the user "
+                "what you intend to change and let them confirm first.")
         else:
             if allow_write not in WRITE_AREAS:
                 raise GraphError(f"unknown write area {allow_write!r}",
                                  f"known areas: {sorted(WRITE_AREAS)}")
+            # allow_write is only the caller's stated intent, and the caller
+            # may be the model. The user's own setting decides.
+            if allow_write not in enabled_write_areas():
+                raise GraphError(
+                    f"refused: the {allow_write!r} write area is not enabled",
+                    f"Writes are off unless the user turns them on. To allow "
+                    f"this one, the user sets the environment variable "
+                    f"{ALLOW_WRITE_ENV}={allow_write} (a comma list of "
+                    f"{sorted(WRITE_AREAS)}) and restarts the agent. Do not "
+                    "set it yourself.")
             pattern, need = WRITE_AREAS[allow_write]
-            if not pattern.match(path):
+            if not pattern.match(checked):
                 raise GraphError(
                     f"refused: {path} is outside the {allow_write!r} area",
                     f"{allow_write!r} only covers paths matching "
@@ -701,19 +954,19 @@ def graph(method, path, *, params=None, body=None, allow_write=None,
             "Accept": "application/json"}
     hdrs.update(headers or {})
 
-    url = path if path.startswith("http") else GRAPH + path
+    # `path` always starts with "/" (normalised above), so it is always
+    # relative to GRAPH: a caller cannot point the bearer token elsewhere.
+    url = GRAPH + path
     collected, pages = None, 0
 
     while True:
         for attempt in (1, 2, 3):
             r = requests.request(method, url, headers=hdrs, params=params,
                                  json=body, timeout=timeout)
-            if r.status_code == 429 or r.status_code >= 500:
-                wait = int(r.headers.get("Retry-After", 2 * attempt))
-                if attempt < 3:
-                    import time
-                    time.sleep(min(wait, 20))
-                    continue
+            if (r.status_code == 429 or r.status_code >= 500) and attempt < 3:
+                import time
+                time.sleep(_retry_after(r.headers.get("Retry-After"), 2 * attempt))
+                continue
             break
 
         if r.status_code == 401:
@@ -744,6 +997,9 @@ def graph(method, path, *, params=None, body=None, allow_write=None,
             collected.setdefault("value", []).extend(payload.get("value", []))
         pages += 1
         url = payload.get("@odata.nextLink")
+        if url and not str(url).startswith(GRAPH + "/"):
+            # The token goes with every page; follow only links back to Graph.
+            url = None
         if not url or pages >= page_cap:
             if url:
                 collected["truncated_after_pages"] = pages
@@ -807,7 +1063,7 @@ def _compact(hit):
 
 
 def search(query, types=None, top=15, start=0, raw=False):
-    """Search across M365. Types that Graph refuses to mix are fanned out."""
+    """Search across Microsoft 365. Types that Graph refuses to mix are fanned out."""
     wanted = [t.strip() for t in (types or ["message", "driveItem", "chatMessage"])
               if t.strip()]
     known = {t for g in SEARCH_GROUPS for t in g}
@@ -860,13 +1116,14 @@ def cmd_status(a):
     st = _state()
     report = {
         "msal_installed": True,
-        "client_id": client_id(),
-        "using_default_client": client_id() == DEFAULT_CLIENT_ID,
+        "client_id": _configured_client_id() or None,
         "authority": authority(),
         "signed_in": False,
         "account": st.get("account"),
         "granted_scopes": granted_scopes(),
-        "cache": CACHE_PATH if os.path.exists(CACHE_PATH) else None,
+        "write_areas_enabled": sorted(enabled_write_areas()),
+        "cache": next((p for p in (EXT_CACHE_PATH, CACHE_PATH)
+                       if os.path.exists(p)), None),
     }
     try:
         _msal()
@@ -874,6 +1131,12 @@ def cmd_status(a):
         report["msal_installed"] = False
         report["hint"] = e.hint
         out(report)
+    if not report["client_id"]:
+        report["error"] = f"{CLIENT_ID_ENV} is not set"
+        report["hint"] = registration_guide()
+        out(report)
+    if using_graph_cli():
+        report["warning"] = GRAPH_CLI_WARNING
     if granted_scopes():
         try:
             me = graph("GET", "/me", params={
@@ -898,17 +1161,19 @@ def cmd_login(a):
     out({"signed_in_as": me.get("userPrincipalName"),
          "display_name": me.get("displayName"),
          "granted_scopes": merged,
-         "note": "Token cached and encrypted for this Windows user. "
+         "note": "Token cached for this user only. "
                  "Later runs are silent until it is revoked or expires."})
 
 
 def cmd_logout(a):
-    for path in (CACHE_PATH, STATE_PATH):
+    removed = []
+    for path in (CACHE_PATH, EXT_CACHE_PATH, STATE_PATH):
         try:
             os.remove(path)
+            removed.append(path)
         except FileNotFoundError:
             pass
-    out({"removed": [CACHE_PATH, STATE_PATH],
+    out({"removed": removed,
          "note": "Local token cache cleared. The Entra-side consent still "
                  "stands — revoke that in the account's app permissions."})
 
@@ -918,7 +1183,8 @@ def cmd_scopes(a):
     out({"granted": sorted(have),
          "read_set_missing": [s for s in READ_SCOPES if s not in have],
          "write_areas": {k: {"scope": v[1], "paths": v[0].pattern,
-                             "granted": v[1] in have}
+                             "granted": v[1] in have,
+                             "enabled_by_user": k in enabled_write_areas()}
                          for k, v in WRITE_AREAS.items()},
          "note": "Add one with: login --add-scope <Scope>. Teams CHANNEL "
                  "messages (ChannelMessage.Read.All) always need an admin."})
@@ -968,7 +1234,7 @@ def cmd_calendar_list(a):
         "startDateTime": start.isoformat(), "endDateTime": end.isoformat(),
         "$orderby": "start/dateTime", "$top": 100,
         "$select": "subject,start,end,location,organizer,isAllDay,webLink"},
-        headers={"Prefer": 'outlook.timezone="Europe/Budapest"'})
+        headers={"Prefer": f'outlook.timezone="{a.timezone}"'})
     events = [{"subject": e.get("subject"),
                "start": (e.get("start") or {}).get("dateTime"),
                "end": (e.get("end") or {}).get("dateTime"),
@@ -979,6 +1245,7 @@ def cmd_calendar_list(a):
                "id": e.get("id")}
               for e in payload.get("value", [])]
     out({"from": start.date().isoformat(), "days": a.days,
+         "timezone": a.timezone,
          "count": len(events), "events": events})
 
 
@@ -1054,12 +1321,16 @@ def build_parser():
     cal = sub.add_parser("calendar").add_subparsers(dest="sub", required=True)
     cl = cal.add_parser("list")
     cl.add_argument("--days", type=int, default=7)
+    cl.add_argument("--timezone", default="UTC",
+                    help="times are shown in this zone, e.g. Europe/London")
     cl.set_defaults(func=cmd_calendar_list)
     ca = cal.add_parser("add", help="create an event (needs Calendars.ReadWrite)")
     ca.add_argument("--subject", required=True)
     ca.add_argument("--start", required=True, help="2026-08-25T10:00:00")
     ca.add_argument("--end", required=True)
-    ca.add_argument("--timezone", default="Europe/Budapest")
+    # Required: a wrong default zone would put the meeting at the wrong hour.
+    ca.add_argument("--timezone", required=True,
+                    help="IANA or Windows zone name of --start/--end, e.g. Europe/London")
     ca.add_argument("--location")
     ca.add_argument("--body")
     ca.add_argument("--attendees", help="comma-separated addresses; they get invited")

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """outlook.py compose helpers against fake Outlook objects: what new_mail,
 reply and forward return, and the ways a model calls them. No Outlook needed."""
 import json

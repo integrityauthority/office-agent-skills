@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """The parts of Windows UI Automation winctl needs, over ctypes (no comtypes).
 
 Finds the controls of a window by their accessible name: the links and
@@ -71,7 +73,7 @@ CLICKABLE = ("link", "button", "menuitem", "tabitem", "listitem", "checkbox", "r
 
 
 def fold(text: str) -> str:
-    """Case- and accent-insensitive form: 'Tovább' and 'tovabb' match."""
+    """Case- and accent-insensitive form: 'Résumé' and 'resume' match."""
     text = unicodedata.normalize("NFKD", text or "")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).casefold().split())
 
@@ -122,6 +124,10 @@ class Element:
     @property
     def name(self) -> str:
         return self._bstr(23)            # get_CurrentName
+
+    @property
+    def automation_id(self) -> str:
+        return self._bstr(29)            # get_CurrentAutomationId
 
     @property
     def role(self) -> str:
@@ -273,6 +279,13 @@ class Automation:
         if not el.value:
             raise LookupError("UI Automation has no element for this window")
         return Element(el.value)
+
+    def element_at(self, x: int, y: int) -> Element | None:
+        """The control at a screen point (ElementFromPoint), or None."""
+        el = ctypes.c_void_p()
+        _call(self.ptr, 7, (wintypes.POINT, ctypes.POINTER(ctypes.c_void_p)), wintypes.POINT(x, y),
+              ctypes.byref(el))
+        return Element(el.value) if el.value else None
 
     def _condition(self, index: int, argtypes: tuple, *args) -> int:
         cond = ctypes.c_void_p()

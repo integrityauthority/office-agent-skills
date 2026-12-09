@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Integritás Hatóság (Integrity Authority, Hungary) and contributors
+# SPDX-License-Identifier: MIT
 """Fail if anything in this repository looks like it belongs inside one
 organisation rather than in a public repository.
 
@@ -9,8 +11,8 @@ come from the environment at install time, never from a default in the code.
 
 What it looks for, in every tracked file:
 
-- internal names: server code names and internal domains, matched against
-  SHA-256 digests so that the list itself does not publish them
+- internal names: server code names and internal domains, from a list kept
+  outside the repository (see DENIED_ENV below)
 - private IPv4 addresses
 - Azure resource hostnames (``<name>.openai.azure.com`` and friends)
 - e-mail addresses other than GitHub's noreply form
@@ -22,7 +24,7 @@ and committer e-mail, and the message. That is how CI checks a pull request.
 
     python tools/check_public.py
     python tools/check_public.py --commits origin/main..HEAD
-    python tools/check_public.py --digest some-name     # a line for DENIED_DIGESTS
+    python tools/check_public.py --digest some-name     # a sha256: line for the list
 
 Exit status 1 and one line per finding when something matches. A finding that
 is genuinely public goes into an allowlist below, with a comment saying why.
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -38,25 +41,47 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Names that must not appear: internal server code names, internal domains.
-# Stored as SHA-256 of the lower-cased name, because a list of the names in a
-# public file would publish exactly what it is meant to keep out. Every word,
-# every part of a dotted or hyphenated name, and every domain suffix of a host
-# is hashed and looked up. Add one with: check_public.py --digest <name>
-DENIED_DIGESTS = {
-    "0000000000000000000000000000000000000000000000000000000000000005",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000006",
-    "0000000000000000000000000000000000000000000000000000000000000004",
-    "0000000000000000000000000000000000000000000000000000000000000001",
-    "0000000000000000000000000000000000000000000000000000000000000003",
-    "0000000000000000000000000000000000000000000000000000000000000002",
-}
+# Names that must not appear: internal server code names and internal domains.
+# They are NOT in this repository. A list of them in a public file, even as
+# plain SHA-256 digests, publishes them: short names fall to a dictionary in
+# seconds. They come from outside the checkout instead, one per line, a name
+# or `sha256:<hex digest of the lower-cased name>`:
+#
+#   * the CHECK_PUBLIC_DENIED environment variable (in CI: a repository
+#     secret of the same name), or
+#   * the file .git/check_public_denied in a maintainer's clone, which git
+#     never tracks.
+#
+# Without either the internal-name check is skipped with a note; with
+# CHECK_PUBLIC_REQUIRE_DENIED=1 (CI on the main branch) that is an error.
+DENIED_ENV = "CHECK_PUBLIC_DENIED"
+DENIED_FILE = ROOT / ".git" / "check_public_denied"
+DENIED_DIGESTS: set[str] = set()
+
+
+def load_denied() -> bool:
+    """Fill DENIED_DIGESTS from the environment or the local file. True if any."""
+    text = os.environ.get(DENIED_ENV, "")
+    if not text.strip() and DENIED_FILE.is_file():
+        text = DENIED_FILE.read_text(encoding="utf-8")
+    for raw in re.split(r"[\n,]", text):
+        entry = raw.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if entry.lower().startswith("sha256:"):
+            DENIED_DIGESTS.add(entry[7:].strip().lower())
+        else:
+            DENIED_DIGESTS.add(_digest(entry))
+    return bool(DENIED_DIGESTS)
+
 
 ALLOWED_GUIDS = {
     # Microsoft Graph Command Line Tools: Microsoft's own public client id,
-    # documented and used by every Graph PowerShell user.
+    # behind m365-graph's temporary, opt-in MSGRAPH_CLIENT_ID=graph-cli switch.
     "14d82eec-204b-4c2f-b7e8-296a70dab67e",
+    # Outlook.Application's CLSID, published by Microsoft; office-live's guard
+    # refuses it like the ProgID.
+    "0006f03a-0000-0000-c000-000000000046",
     # Windows UI Automation: CLSID_CUIAutomation and IID_IUIAutomation, from the
     # Windows SDK header UIAutomationClient.h (desktop-live's uia.py).
     "ff48dba4-60ef-4201-aa87-54103eef594e",
@@ -95,8 +120,16 @@ SELF = {
 }
 
 
+# A GitHub Action pinned to a commit (`uses: owner/repo@<40 hex>`): the
+# commit id of a public repository, not a key.
+ACTION_PIN = re.compile(r"\buses:\s*[\w.-]+/[\w./-]+@([0-9a-f]{40})\b")
+
+
 def allowed(kind: str, match: re.Match[str]) -> bool:
     text = match.group(0)
+    if kind == "key-like hex":
+        pin = ACTION_PIN.search(match.string)
+        return bool(pin and pin.group(1) == text)
     if kind == "GUID":
         return text.lower() in ALLOWED_GUIDS
     if kind == "Azure resource":
@@ -184,11 +217,18 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--commits", metavar="RANGE",
                     help="also check commit e-mails and messages in this range, e.g. origin/main..HEAD")
-    ap.add_argument("--digest", metavar="NAME", help="print the DENIED_DIGESTS line for NAME and exit")
+    ap.add_argument("--digest", metavar="NAME", help="print the sha256: line for NAME and exit")
     args = ap.parse_args()
     if args.digest:
-        print(f'    "{_digest(args.digest)}",')
+        print(f"sha256:{_digest(args.digest)}")
         return 0
+
+    if not load_denied():
+        if os.environ.get("CHECK_PUBLIC_REQUIRE_DENIED") == "1":
+            print(f"{DENIED_ENV} is empty: the internal-name list is required here.", file=sys.stderr)
+            return 2
+        print(f"note: internal-name check skipped ({DENIED_ENV} not set, no "
+              f".git/check_public_denied)", file=sys.stderr)
 
     found = scan_files()
     if args.commits:
