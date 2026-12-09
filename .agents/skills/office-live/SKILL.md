@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.9.0"
+  version: "2.9.1"
   author: Integritás Hatóság (Integrity Authority, Hungary)
 ---
 
@@ -128,11 +128,14 @@ close_doc(wb)
 
 - `open_doc` opens the file with its **macros disabled** (AutomationSecurity
   ForceDisable, restored afterwards). A raw `Documents.Open` would run them.
-- `close_doc` **closes without saving unless you pass `save=True`**.
+- `close_doc` **closes without saving unless you pass `save=True`**. When
+  you started the app with `launch=True` and closed its last document, it
+  closes the app too, so no empty window is left.
 - `close_doc` and `save_as` **refuse the user's own documents** — closing
-  their window or redirecting where their file saves is their call. Raw
-  `doc.Close(...)` and `doc.SaveAs(...)` are refused for everything, because
-  the guard cannot tell whose document it is; the refusal names the helper.
+  their window or redirecting where their file saves is their call. A plain
+  `doc.Close()` / `doc.Close(0)` runs as `close_doc(doc)`; a raw close that
+  saves and a raw `doc.SaveAs(...)` are refused, because the guard cannot
+  tell whose document it is; the refusal names the helper.
 - `save_as` refuses an existing target (Excel would answer with a modal
   dialog, which over COM is a hang), except the path the document already
   has: `save_as(doc, doc.FullName)` or `doc.Save()` saves in place.

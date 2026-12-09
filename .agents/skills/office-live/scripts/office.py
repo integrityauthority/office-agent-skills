@@ -301,6 +301,7 @@ def get_app(host, launch=False):
             try:
                 app = _early_bind(w, w.Dispatch(prog))
                 app.Visible = True
+                _LAUNCHED.add(host)
                 return app
             except Exception as e2:
                 raise OfficeError(f"could not start {prog}: {e2}")
@@ -357,6 +358,9 @@ def pick(app, host, name=None):
 # opened or created; everything else stays the user's.
 
 _OWNED = set()
+# Hosts this process started (new_doc/open_doc with launch=True): when the last
+# document is closed, close_doc quits the app too, so no empty window is left.
+_LAUNCHED = set()
 # host -> key of the unsaved document new_doc created and a later snippet has
 # not successfully written yet. The next new_doc returns that document.
 _UNFINISHED = {}
@@ -622,7 +626,19 @@ def close_doc(doc, save=False):
         # Named, because positional COM arguments have bitten us before.
         doc.Close(SaveChanges=(-1 if save else 0))
     _OWNED.discard(key)
-    return {"closed": key, "saved": bool(save)}
+    out = {"closed": key, "saved": bool(save)}
+    if kind in _LAUNCHED:
+        # We started this app for this document: leave no empty window behind.
+        # An app that holds any other document (the user's, too) stays open.
+        try:
+            app = get_app(kind)
+            if collection(app, kind).Count == 0:
+                app.Quit()
+                _LAUNCHED.discard(kind)
+                out["app_closed"] = True
+        except Exception:
+            pass
+    return out
 
 
 # ------------------------------------------------- discovery & verification ---
@@ -2120,12 +2136,9 @@ def _handle(req, ns):
     if op != "exec":
         return {"ok": False, "error": f"unknown op {op!r}"}
     code = req.get("code", "")
-    refusal = refuse(code)
-    if refusal:
-        return refusal
     import snippet_fix
     code, fixed = snippet_fix.autofix(code, ns)
-    refusal = refuse(code)          # again, on exactly what will run
+    refusal = refuse(code)          # on exactly what will run, after the fixes
     if refusal:
         return refusal
     try:

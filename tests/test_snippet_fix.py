@@ -123,3 +123,17 @@ def test_kernel_reports_fixes_and_samples():
     unpack = office_kernel._execute("a, b = [1, 2, 3]")
     assert not unpack["ok"] and "new_mail(" in unpack["example"]
     assert snippet_fix.SINGLE
+
+
+def test_a_plain_close_becomes_close_doc():
+    ns = namespace()
+    for code in ("doc.Close()", "doc.Close(0)", "wb.Close(False)", "doc.Close(SaveChanges=0)"):
+        fixed, notes = autofix(code, ns)
+        assert fixed == f"close_doc({code.split('.')[0]})" and "close_doc" in notes[0], code
+
+
+def test_a_close_that_saves_or_closes_mail_is_left_to_the_guard():
+    ns = namespace()
+    for code in ("doc.Close(-1)", "doc.Close(SaveChanges=True)", "app.Documents.Close()",
+                 "m = new_mail(subject='x')\nm.Close(1)"):
+        assert autofix(code, ns) == (code, []), code

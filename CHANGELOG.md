@@ -55,6 +55,9 @@ commit history has the detail.
 
 ### Fixed
 
+- **office-live**: a plain `doc.Close()` on a document the agent opened or
+  created runs as `close_doc(doc)` instead of being refused, and `close_doc`
+  quits an app the agent started once its last document is closed.
 - **Hermes plugins** import their skill from their own copy. An older copy of
   the same skill earlier on the path, or one loaded before a plugin update in
   a running Hermes, was used instead (`m365_status` failed with an

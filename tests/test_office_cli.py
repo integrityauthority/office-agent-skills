@@ -66,3 +66,29 @@ def test_save_as_still_refuses_another_existing_file(tmp_path, monkeypatch):
         office.save_as(doc, str(other))
     assert "doc.Save()" in refused.value.hint
     assert doc.saved_in_place == 0 and doc.saved_as == []
+
+
+class _App:
+    def __init__(self, count):
+        self.Documents = type("Docs", (), {"Count": count})()
+        self.quit = 0
+
+    def Quit(self):
+        self.quit += 1
+
+
+class _Closable(_FakeDoc):
+    def Close(self, SaveChanges=0):
+        self.closed = SaveChanges
+
+
+@pytest.mark.parametrize("launched, left, quits", [(True, 0, 1), (True, 1, 0), (False, 0, 0)])
+def test_close_doc_quits_only_an_empty_app_it_started(monkeypatch, launched, left, quits):
+    doc = _Closable("Document1")
+    app = _App(left)
+    monkeypatch.setattr(office, "_OWNED", {office._doc_key(doc)})
+    monkeypatch.setattr(office, "_LAUNCHED", {"word"} if launched else set())
+    monkeypatch.setattr(office, "doc_kind", lambda d: "word")
+    monkeypatch.setattr(office, "get_app", lambda host, launch=False: app)
+    out = office.close_doc(doc)
+    assert app.quit == quits and out.get("app_closed", False) is bool(quits)

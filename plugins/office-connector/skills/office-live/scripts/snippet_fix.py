@@ -42,6 +42,26 @@ COLLECTIONS = frozenset((
 PROPERTIES = frozenset(("Count",))
 
 
+def _no_save(node) -> bool:
+    """doc.Close(), doc.Close(0), wb.Close(False), doc.Close(SaveChanges=0):
+    a close that keeps nothing. A close that saves is left as written."""
+    values = list(node.args) + [k.value for k in node.keywords]
+    if len(values) > 1 or any(k.arg not in (None, "SaveChanges") for k in node.keywords):
+        return False
+    return not values or (isinstance(values[0], ast.Constant) and values[0].value in (0, False)
+                          and not isinstance(values[0].value, str))
+
+
+def _single_items(tree) -> set:
+    """Names this snippet binds to an Outlook item (m = new_mail(...))."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) \
+                and isinstance(node.value.func, ast.Name) and node.value.func.id in SINGLE:
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return names
+
+
 def _assigned(tree) -> set:
     names = set()
     for node in ast.walk(tree):
@@ -63,8 +83,9 @@ def _helpers(ns) -> list:
 
 
 class _Fixer(ast.NodeTransformer):
-    def __init__(self, ns, assigned):
+    def __init__(self, ns, assigned, items=frozenset()):
         self.ns, self.assigned, self.notes = ns, assigned, []
+        self.items = items
         self.helpers = _helpers(ns)
 
     def _known(self, name):
@@ -132,6 +153,18 @@ class _Fixer(ast.NodeTransformer):
                 node.func = ast.Name(id=close[0], ctx=ast.Load())
                 return node
         if isinstance(func, ast.Attribute):
+            # doc.Close(0) -> close_doc(doc): the same close, for a document this
+            # session opened or created; the user's documents stay refused there.
+            if func.attr.lower() == "close" and isinstance(func.value, ast.Name) \
+                    and "close_doc" in self.ns and _no_save(node) \
+                    and func.value.id not in self.items \
+                    and not _is_office_item(self.ns.get(func.value.id)):
+                name = func.value.id
+                self.notes.append(f"`{name}.Close(...)` -> `close_doc({name})`: it closes "
+                                  "a document this session opened or created, without "
+                                  "saving; the user's own documents stay open")
+                return ast.Call(func=ast.Name(id="close_doc", ctx=ast.Load()),
+                                args=[ast.Name(id=name, ctx=ast.Load())], keywords=[])
             # wb.Worksheets(0) -> wb.Worksheets(1)
             if func.attr in COLLECTIONS and len(node.args) == 1 and not node.keywords \
                     and isinstance(node.args[0], ast.Constant) and node.args[0].value == 0 \
@@ -165,7 +198,7 @@ def autofix(code: str, ns: dict) -> tuple[str, list]:
     except SyntaxError:
         return code, []
     try:
-        fixer = _Fixer(ns or {}, _assigned(tree))
+        fixer = _Fixer(ns or {}, _assigned(tree), _single_items(tree))
         tree = fixer.visit(tree)
         if not fixer.notes:
             return code, []
