@@ -29,12 +29,40 @@ NAME = "local"
 MAX_PARALLEL = 4
 
 
-def _reader():
-    if str(_SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(_SCRIPTS))
-    import web_reader
+def _import(name: str):
+    """The skill's module `name`, from this plugin's own copy. Another copy of
+    the skill (an older install, a skills folder) may sit earlier on sys.path,
+    and a plugin update in a running Hermes re-runs this file but keeps
+    sys.modules: a module loaded from anywhere else, or from a file changed
+    since, is dropped with its siblings and imported again from here."""
+    import importlib
+    here = str(_SCRIPTS)
+    if not sys.path or sys.path[0] != here:
+        if here in sys.path:
+            sys.path.remove(here)
+        sys.path.insert(0, here)
+    path = _SCRIPTS / f"{name}.py"
+    module = sys.modules.get(name)
+    if module is not None and not _is_current(module, path):
+        for sibling in _SCRIPTS.glob("*.py"):
+            sys.modules.pop(sibling.stem, None)
+        module = None
+    if module is None:
+        importlib.invalidate_caches()
+        module = importlib.import_module(name)
+        module._plugin_copy = (str(path.resolve()), path.stat().st_mtime_ns)
+    return module
 
-    return web_reader
+
+def _is_current(module, path: Path) -> bool:
+    try:
+        return getattr(module, "_plugin_copy", None) == (str(path.resolve()), path.stat().st_mtime_ns)
+    except OSError:
+        return False
+
+
+def _reader():
+    return _import("web_reader")
 
 
 def _entry(result: dict) -> dict:

@@ -27,6 +27,20 @@ UNREACHABLE = "http://127.0.0.1:9/v1"
 
 
 @pytest.fixture(autouse=True)
+def keep_imports():
+    """A plugin's _import puts its own scripts first on sys.path and replaces
+    the skill modules in sys.modules, as it does in Hermes. Each test gets
+    back the paths and modules it started with, so the next test imports the
+    skill sources and patches the modules its code really uses."""
+    path, modules = list(sys.path), dict(sys.modules)
+    yield
+    sys.path[:] = path
+    for name in [n for n in sys.modules if n not in modules]:
+        del sys.modules[name]
+    sys.modules.update(modules)
+
+
+@pytest.fixture(autouse=True)
 def clean_ocr_env(monkeypatch):
     """No test sees the OCR settings of the machine it runs on. Windows OCR is
     off unless a test turns it on (or fakes it), so results do not depend on

@@ -53,6 +53,13 @@ commit history has the detail.
   `local-web-reader` plugin, so agents other than Hermes can use it too.
 - **office-live**: numbers in tables follow the user's Windows number format.
 
+### Fixed
+
+- **Hermes plugins** import their skill from their own copy. An older copy of
+  the same skill earlier on the path, or one loaded before a plugin update in
+  a running Hermes, was used instead (`m365_status` failed with an
+  `AttributeError`).
+
 ### Project
 
 - LICENSE in every plugin and skill; SPDX headers in the source files.

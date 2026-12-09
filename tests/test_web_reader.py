@@ -313,9 +313,22 @@ def test_accept_language_can_be_set(monkeypatch):
 
 
 # --- the Hermes plugin -------------------------------------------------------------------------------
+def test_the_plugin_uses_its_own_copy_over_a_stale_one(tmp_path, monkeypatch):
+    """An older web_reader earlier on sys.path, or already imported, is not used."""
+    old = tmp_path / "web_reader.py"
+    old.write_text("STALE = True\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "web_reader", raising=False)
+    import web_reader as stale
+    assert getattr(stale, "STALE", False)
+    reader = load_plugin()._reader()
+    assert not hasattr(reader, "STALE") and hasattr(reader, "read")
+    assert Path(reader.__file__).parent.parent.parent.parent.name == "local-web-reader"
+
+
 def test_entries_have_the_web_extract_shape(monkeypatch):
     plugin = load_plugin()
-    monkeypatch.setattr(web_reader, "read", lambda u, max_chars=0: (
+    monkeypatch.setattr(plugin._reader(), "read", lambda u, max_chars=0: (
         {"url": u, "error": "nope"} if "bad" in u
         else {"url": u, "final_url": u + "#v", "title": "T", "content": "text", "via": "http"}))
     ok, bad = plugin.extract_urls(["https://good.example.com/", "https://bad.example.com/"])
@@ -330,7 +343,7 @@ def test_a_reader_bug_becomes_a_per_url_error(monkeypatch):
     def broken(u, max_chars=0):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(web_reader, "read", broken)
+    monkeypatch.setattr(plugin._reader(), "read", broken)
     assert plugin.extract_urls(["https://example.com/"]) == [
         {"url": "https://example.com/", "title": "", "content": "", "error": "RuntimeError: boom"}]
 
