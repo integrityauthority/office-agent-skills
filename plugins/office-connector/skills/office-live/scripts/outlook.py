@@ -603,7 +603,7 @@ def _fragment(body=None, html=None):
     item and run inside (checked against a live draft)."""
     if html is None and body is None:
         return ""
-    inner = html if html is not None else _text_to_html(body)
+    inner = office.fix_text(html if html is not None else _text_to_html(body))
     style = _FONT + (";" + ai_mark.css() if ai_mark.enabled() else "")
     return f'<div style="{style}">{inner}</div>'
 
@@ -904,6 +904,7 @@ def _html_blocks(html):
     """Simple HTML as paragraphs of runs: [{"list": None|"ul"|"ol",
     "runs": [(text, {"b","i","u"}, href)]}]. Enough for a description:
     p, div, br, h1-h6, b/strong, i/em, u, a, ul/ol/li, tr/td."""
+    html = office.fix_text(html)
     from html.parser import HTMLParser
 
     blocks, lists, style, links = [], [], {"b": 0, "i": 0, "u": 0}, []

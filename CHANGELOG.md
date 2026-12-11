@@ -55,6 +55,19 @@ commit history has the detail.
 
 ### Fixed
 
+- **office-live**: in Hungarian text, `õ`, `ô` and `û` written for `ő` and `ű`
+  are corrected by the helpers that write into a mail or document
+  (`new_mail`, `reply`, `forward`, `insert_content`, `replace_all`, meeting
+  descriptions), and the answer's `fixed` list says so. Chinese, Japanese or
+  Korean characters left in a Hungarian text are named there too. A local
+  model had written a whole mail that way and spent a dozen calls repairing it.
+- **office-live**: a call that set no `result` came back with the `result` of
+  an earlier call (days old, in a long-running kernel).
+- **office-live**: the hints for `attach("outlook")` taken as one object and
+  for `m.WordEditor` point to `current_mail()`, `m.Body` and the edit helpers.
+- **desktop-live**: an agent that has the `desktop_*` tools (the
+  desktop-connector plugin) is told to use them instead of running
+  `winctl.py` in a terminal.
 - **office-live**: a plain `doc.Close()` on a document the agent opened or
   created runs as `close_doc(doc)` instead of being refused, and `close_doc`
   quits an app the agent started once its last document is closed.

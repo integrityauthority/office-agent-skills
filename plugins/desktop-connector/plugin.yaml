@@ -1,6 +1,6 @@
 manifest_version: 2
 name: desktop-connector
-version: 1.0.1
+version: 1.0.2
 description: >-
   Let the agent act on Windows desktop windows in one call each: find a link,
   button or field by its name and press it in the background through UI

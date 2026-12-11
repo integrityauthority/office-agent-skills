@@ -70,6 +70,9 @@ def _run_snippet(code: str) -> dict:
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         last_expr = ast.Expression(tree.body.pop(-1).value)
 
+    # A `result` left by an earlier snippet is not this one's answer: a call
+    # that only printed came back with the close_doc result of days before.
+    _NS.pop("result", None)
     with contextlib.redirect_stdout(stdout):
         exec(compile(tree, "<office_exec>", "exec"), _NS)
         value = (eval(compile(last_expr, "<office_exec>", "eval"), _NS)
@@ -126,6 +129,7 @@ def _execute(code) -> dict:
         marked = _office_mod.finish_exec(True)
         if marked:
             result["marked"] = marked
+        fixed = list(fixed or []) + _office_mod.text_notes()
         if fixed:
             result["fixed"] = fixed
         return result
@@ -161,6 +165,7 @@ def _execute(code) -> dict:
         example = snippet_fix.example_for(failed["error"], hint)
         if example:
             failed["example"] = example
+        fixed = list(fixed or []) + _office_mod.text_notes()
         if fixed:
             failed["fixed"] = fixed
         return failed

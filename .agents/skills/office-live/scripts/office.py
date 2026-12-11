@@ -27,6 +27,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -492,6 +493,55 @@ def _open_by_key(app, host, key):
     return None
 
 
+# Hungarian ő and ű written as their Latin-1 look-alikes. A local model wrote
+# a whole mail with "Elõzetes", "fejlesztésû", "minôsítô" (2026-12-11) and then
+# spent a dozen calls finding and replacing them one by one. õ and û are never
+# Hungarian; ô is, in a Hungarian text, only a slip when there is no real ő.
+# Text with letters Hungarian does not use (ã, ç, è, ñ ...) is left alone.
+_HU_LETTERS = set("áéíóöúüőűÁÉÍÓÖÚÜŐŰ")
+_NOT_HUNGARIAN = set("ãâàçèêëîïñœùÃÂÀÇÈÊËÎÏÑŒÙ")
+_HU_LOOKALIKES = str.maketrans("õûÕÛ", "őűŐŰ")
+_HU_CIRCUMFLEX = str.maketrans("ôÔ", "őŐ")
+# Han, kana and hangul inside a Hungarian text: a token from another language
+# (the same mail had "诸如" in the middle of a sentence).
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]+")
+_TEXT_NOTES = {"lookalikes": 0, "cjk": []}
+
+
+def fix_text(text):
+    """The text a helper is about to write into a document or mail, with
+    Hungarian ő/ű restored where the model wrote õ/ô/û. Anything else is
+    returned unchanged. What changed, and any CJK characters left in a
+    Hungarian text, is reported in the call's "fixed" list."""
+    if not isinstance(text, str) or not text:
+        return text
+    if sum(ch in _HU_LETTERS for ch in text) < 3 or any(ch in _NOT_HUNGARIAN for ch in text):
+        return text
+    fixed = text.translate(_HU_LOOKALIKES)
+    if "ő" not in text and "Ő" not in text:
+        fixed = fixed.translate(_HU_CIRCUMFLEX)
+    _TEXT_NOTES["lookalikes"] += sum(a != b for a, b in zip(text, fixed))
+    for run in _CJK.findall(fixed):
+        if run not in _TEXT_NOTES["cjk"]:
+            _TEXT_NOTES["cjk"].append(run)
+    return fixed
+
+
+def text_notes():
+    """What fix_text did during this snippet, as "fixed" notes; then forgotten."""
+    notes = []
+    if _TEXT_NOTES["lookalikes"]:
+        notes.append(f"{_TEXT_NOTES['lookalikes']} Hungarian letter(s) written as õ/ô/û were "
+                     "written as ő/ű. Write ő and ű themselves.")
+    if _TEXT_NOTES["cjk"]:
+        runs = ", ".join(repr(r) for r in _TEXT_NOTES["cjk"][:5])
+        notes.append(f"the Hungarian text contains {runs}: not Hungarian. Replace it with "
+                     "the Hungarian word (replace_all) before the user reviews it.")
+    _TEXT_NOTES["lookalikes"] = 0
+    _TEXT_NOTES["cjk"] = []
+    return notes
+
+
 def begin_exec(code="", namespace=None):
     """A snippet is starting. Forget which hosts it has called new_doc for,
     and note what the watched documents it can reach hold, so the new text
@@ -499,6 +549,7 @@ def begin_exec(code="", namespace=None):
     `namespace` is the one the snippet runs in; without it every watched
     document is noted."""
     _TOUCHED.clear()
+    text_notes()
     ai_mark.begin(code, namespace)
 
 
@@ -1133,6 +1184,7 @@ def replace_all(doc, pairs, match_case=True):
                           "PowerPoint presentation")
     rows = []
     for old, new in pairs:
+        new = fix_text(new)
         visible_before = count_text(doc, old, match_case, accepted=True, revisions=revisions)
         if kind == "word":
             long_pattern = _replace_word(doc, old, new, match_case)
@@ -1979,6 +2031,9 @@ def run_snippet(code, ns):
     last_expr = None
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         last_expr = ast.Expression(tree.body.pop(-1).value)
+    # A `result` left by an earlier snippet is not this one's answer: it came
+    # back days later as the result of a call that only printed.
+    ns.pop("result", None)
     with contextlib.redirect_stdout(stdout):
         exec(compile(tree, "<office>", "exec"), ns)
         value = (eval(compile(last_expr, "<office>", "eval"), ns)
@@ -2048,7 +2103,14 @@ def exec_hint(e, ns=None):
                 "add_recipients, find_mail.")
     if isinstance(e, AttributeError) and text.startswith("'tuple' object"):
         return ("new_doc(), open_doc() and attach() return a pair: "
-                "app, doc = new_doc('word'), then use doc.")
+                "app, doc = new_doc('word'), then use doc. Outlook needs no attach: "
+                "current_mail() is the open mail or draft (its whole text: m.Body), "
+                "find_contact(), find_mail(), new_mail() and reply() are ready to call.")
+    if isinstance(e, AttributeError) and "WordEditor" in text:
+        return ("WordEditor belongs to the mail's window, not the mail: "
+                "m.GetInspector.WordEditor. The draft's whole text is m.Body; change it "
+                "with replace_all(m, [(old, new)]), insert_content(m, ...) and "
+                "remove_content(m, contains=...).")
     if isinstance(e, ValueError) and "values to unpack" in text:
         return ("new_mail, reply, forward, current_mail and add_recipients return ONE "
                 "object, the item with its readback: m = new_mail(...). Only attach, "
@@ -2147,6 +2209,7 @@ def _handle(req, ns):
         marked = finish_exec(True)
         if marked:
             result["marked"] = marked
+        fixed = list(fixed or []) + text_notes()
         if fixed:
             result["fixed"] = fixed
         return result
@@ -2161,6 +2224,7 @@ def _handle(req, ns):
         example = snippet_fix.example_for(failed["error"], failed.get("hint", ""))
         if example:
             failed["example"] = example
+        fixed = list(fixed or []) + text_notes()
         if fixed:
             failed["fixed"] = fixed
         return failed

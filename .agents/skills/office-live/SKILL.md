@@ -4,7 +4,7 @@ description: 'Work live in the user''s running Microsoft Office on Windows over 
 license: MIT
 compatibility: Windows with Microsoft Office desktop (Word, Excel, PowerPoint, classic Outlook) and Python with pywin32.
 metadata:
-  version: "2.9.1"
+  version: "2.10.0"
   author: Integritás Hatóság (Integrity Authority, Hungary)
 ---
 
@@ -110,6 +110,12 @@ they are, never as `\xe9` or `\u00e9` escapes. Do **not** write a `.vbs`,
 and do **not** type the document body with `computer-use`: Windows Script
 Host reads UTF-8 as the ANSI code page, so `á` becomes `Ăˇ` and an en dash
 `â€“`. Stay on `office_exec`.
+
+Hungarian `ő` and `ű` are letters of their own, not `õ`, `ô` or `û`. When the
+text a helper writes (`new_mail`, `reply`, `insert_content`, `replace_all` and
+the others) is Hungarian and has those look-alikes, the helper writes `ő`/`ű`
+and says so in the answer's `fixed` list. It also names any Chinese, Japanese
+or Korean characters left in a Hungarian text. Read that list.
 
 ## Files you open yourself
 
@@ -380,6 +386,7 @@ find_mail(query="missing documents", since_days=30)
 find_mail(sender="smith", unread=True)           # name OR e-mail address
 get_mail(entry_id, max_chars=4000)               # one message, with body
 current_mail()                                   # what the user has selected/open
+current_mail().Body                              # the whole text of that mail or draft
 
 new_mail(to=["john.smith@example.org"], subject="Missing documents",
          html="<p>Dear Mr Smith,</p><ul><li>first</li></ul>",
